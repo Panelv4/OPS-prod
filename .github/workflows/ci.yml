@@ -90,7 +90,16 @@ jobs:
           set -euo pipefail
           chrome=$(command -v google-chrome)
           printf 'Browser: %s\n' "$($chrome --version)"
-          CHROMIUM_PATH="$chrome" npm run test:browser
+          set +e
+          browser_output=$(CHROMIUM_PATH="$chrome" npm run test:browser 2>&1)
+          browser_status=$?
+          set -e
+          printf '%s\n' "$browser_output"
+          if [[ $browser_status -ne 0 ]]; then
+            annotation=$(printf '%s' "$browser_output" | tail -c 4000 | python3 -c 'import sys; print(sys.stdin.read().replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))')
+            printf '::error title=Chromium verification failed::%s\n' "$annotation"
+            exit "$browser_status"
+          fi
       - name: Run one-shot restricted-runtime worker
         run: npm run worker -- --once
       - name: Print web telemetry after a verification failure

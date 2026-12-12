@@ -152,10 +152,12 @@ async function main() {
 }
 main()
   .catch((err) => {
-    console.error(
-      "Browser smoke failed:",
-      String(err?.message || "unknown error").split("\n")[0],
-    );
+    // Synthetic loopback only: retain Playwright's selector/call log so CI
+    // failures are actionable rather than collapsing every timeout to one line.
+    const detail = String(
+      err?.stack || err?.message || "unknown browser error",
+    ).slice(0, 6000);
+    console.error(`Browser smoke failed:\n${detail}`);
     process.exitCode = 1;
   })
   .finally(() => pool.end());
