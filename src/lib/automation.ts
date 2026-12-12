@@ -11,6 +11,7 @@ import {
 } from "@/db/schema";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 import { currentTenantScope, withTenantScope } from "@/db/tenant-context";
+import { logServiceError } from "@/lib/observability";
 
 export const WORKFLOW_TRIGGERS = [
   { id: "lead.created", label: "When a new lead is created" },
@@ -361,17 +362,32 @@ export async function advanceWorkflow(
               .set({ runCount: sql`${workflows.runCount} + 1`, lastRunAt: now })
               .where(eq(workflows.id, wf.id));
         });
-      } catch {
+      } catch (error) {
         const attempts = job.attemptCount + 1;
+        const terminal = attempts > wf.retryLimit;
+        const failedAt = new Date();
         await tx
           .update(workflowExecutions)
           .set({
-            status: attempts > wf.retryLimit ? "failed" : "scheduled",
+            status: terminal ? "failed" : "scheduled",
             attemptCount: attempts,
-            runAfter: new Date(Date.now() + 2 ** attempts * 1000),
+            runAfter: new Date(failedAt.getTime() + 2 ** attempts * 1000),
+            completedAt: terminal ? failedAt : null,
             errorMessage: "Step failed. Inspect configuration before retrying.",
           })
           .where(where);
+        logServiceError(
+          terminal
+            ? "workflow.step.dead_letter"
+            : "workflow.step.retry_scheduled",
+          error,
+          {
+            queue: "workflows",
+            workflowExecutionId: job.id,
+            attempts,
+            terminal,
+          },
+        );
       }
       return true;
     }),

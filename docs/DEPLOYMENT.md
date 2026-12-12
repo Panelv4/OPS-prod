@@ -71,10 +71,14 @@ Use the same synthetic-copy backup/maintenance-window discipline as `0009`. `001
 - Runtime receives `EXECUTE` only on the reviewed invitation, due-workflow, mail-eligibility and GUC-checked self-notification scrub helpers. It receives **no** notification `UPDATE`, purge `EXECUTE` or receipt-table privilege. Final purge remains a separate operator action ([Privacy operations](PRIVACY_OPERATIONS.md)).
 - Do not rename a seeded `*_demo` database to evade safety checks. Runtime production config rejects `*_demo` DSNs, and the migrator refuses seeded demo slugs under `NODE_ENV=production`. The public `/demo` walkthrough is tab-local fictional data and needs no seed.
 
+## Operational health upgrade (`0012_operational_health`)
+
+`0012` adds the non-tenant `worker_heartbeats` control-plane table, three status/timestamp indexes on bounded-window mail/workflow/webhook health history plus a heartbeat-time index, an aggregate-only `opspilot_operational_queue_snapshot()` function and a fixed-retention `opspilot_prune_worker_heartbeats()` function. There is no financial/business-record backfill; legacy failed workflow rows with null `completed_at` receive a capped persisted retry-marker timestamp so recent failures remain visible in the 24-hour window. Reapply `--grant-runtime`: the serving role needs explicit heartbeat `SELECT/INSERT/UPDATE` and execution on both reviewed functions; it receives no heartbeat `DELETE`, and both functions are revoked from `PUBLIC`. New workers require this migration before startup. Schedule index-creation write locks during the maintenance window on large existing tables. See [operations telemetry and health](OBSERVABILITY.md) for token, threshold and monitoring rollout.
+
 ## Cutover and verification
 
-1. Apply `npm run db:migrate -- --grant-runtime` once in the migrator-only environment. Never give migrator credentials to web/worker. Re-running the command verifies journal hashes and reapplies reviewed runtime grants. `0010` adds five report/pagination indexes and `0011` adds lifecycle/FK/helper definitions; schedule their table-write locks with the same maintenance window on large legacy tables.
-2. Verify all **12** journal entries exist and runtime remains `NOINHERIT NOBYPASSRLS` with no schema/database CREATE privilege. On the fresh P0-07 catalog there are **41** public tables: **35** carry `tenant_id`, comprising **33** tenant-owned RLS tables plus exactly two reviewed non-RLS control-plane exceptions (`mail_jobs`, `workspace_purge_receipts`); user-scoped `notification_reads` brings total RLS-enabled tables to **34**. Verify rather than assume:
+1. Apply `npm run db:migrate -- --grant-runtime` once in the migrator-only environment. Never give migrator credentials to web/worker. Re-running the command verifies journal hashes and reapplies reviewed runtime grants. `0010` adds five report/pagination indexes, `0011` adds lifecycle/FK/helper definitions and `0012` adds heartbeat/indexed-health definitions; schedule their table-write locks with the same maintenance window on large legacy tables.
+2. Verify all **13** journal entries exist and runtime remains `NOINHERIT NOBYPASSRLS` with no schema/database CREATE privilege. On the fresh P0-08 catalog there are **42** public tables: **35** carry `tenant_id`, comprising **33** tenant-owned RLS tables plus exactly two reviewed non-RLS control-plane exceptions (`mail_jobs`, `workspace_purge_receipts`); user-scoped `notification_reads` brings total RLS-enabled tables to **34**. Non-tenant `worker_heartbeats` is a restricted control-plane table and does not change the tenant-owned RLS contract. Verify rather than assume:
 
    ```sql
    SELECT count(*) AS journals FROM drizzle.__drizzle_migrations;
@@ -98,10 +102,12 @@ Use the same synthetic-copy backup/maintenance-window discipline as `0009`. `001
      has_table_privilege('opspilot_runtime', 'public.notifications', 'UPDATE')
        AS runtime_can_update_notifications,
      has_table_privilege('opspilot_runtime',
-       'public.workspace_purge_receipts', 'SELECT') AS runtime_can_read_receipts;
+       'public.workspace_purge_receipts', 'SELECT') AS runtime_can_read_receipts,
+     has_table_privilege('opspilot_runtime',
+       'public.worker_heartbeats', 'DELETE') AS runtime_can_delete_heartbeats;
    ```
 
-   The first catalog query must return only `mail_jobs` and `workspace_purge_receipts`; every privilege in the second query must be `false`.
+   The first catalog query must return only `mail_jobs` and `workspace_purge_receipts`; every privilege in the second query must be `false`. Separately confirm runtime `EXECUTE` is `true` for `opspilot_operational_queue_snapshot()` and `opspilot_prune_worker_heartbeats()`, and `PUBLIC` has no execute ACL item for either.
 
 3. Verify project drift is zero:
 
@@ -115,6 +121,6 @@ Use the same synthetic-copy backup/maintenance-window discipline as `0009`. `001
    ), 0);
    ```
 
-4. Start web and worker with runtime-only credentials. The worker performs completed/expired receipt cleanup every minute; monitor worker health so receipt retention does not grow without bound. Keep runtime receipt column grants narrow; do not grant table-wide INSERT/UPDATE/DELETE on `idempotency_keys`.
-5. Run the complete native API/financial/RLS/reporting/privacy gates against an isolated `*_test` fixture, including export stream failure/cancellation, ownership/membership races and the guarded purge rehearsal. Then perform the authorized browser, load, encrypted off-site/PITR recovery and managed-PostgreSQL checks before considering real customer data.
+4. Start web and worker with runtime-only credentials. The worker performs completed/expired receipt cleanup every minute and prunes old heartbeat rows at startup. Check `/api/health`, `npm run health:worker` and (when `OPSPILOT_HEALTH_TOKEN` is configured) Bearer-authenticated `/api/health/operations`; do not treat an open TCP port as readiness. Keep runtime receipt column grants narrow; do not grant table-wide INSERT/UPDATE/DELETE on `idempotency_keys`.
+5. Run the complete native API/financial/RLS/reporting/privacy/observability gates against an isolated `*_test` fixture, including export stream failure/cancellation, ownership/membership races, guarded purge, canary log redaction, pool deadlines and worker stale/stuck/failure/recovery transitions. Then perform the authorized browser, load, encrypted off-site/PITR recovery and managed-PostgreSQL checks before considering real customer data.
 6. For an approved closure, follow [Privacy operations](PRIVACY_OPERATIONS.md): never add a runtime tenant-delete route/cron or treat the 30-day grace date as automatic statutory-retention clearance.

@@ -6,6 +6,11 @@ import type { WorkspaceRole } from "@/db/schema";
 import type { AuthContext } from "@/lib/auth";
 import { ApiError } from "@/lib/http";
 import {
+  captureRequestTelemetry,
+  logDeferredRequestError,
+  runInRequestTelemetry,
+} from "@/lib/observability";
+import {
   canViewPayroll,
   resolveUserPermissions,
   type Permission,
@@ -692,6 +697,7 @@ export async function createPrivacyExportResponse(params: {
   // Re-enter the authenticated scope explicitly so the instrumented pool never
   // rebinds this dedicated snapshot connection to EMPTY_SCOPE mid-export.
   const exportScope = captureTenantScope();
+  const requestTelemetry = captureRequestTelemetry();
   const client = await runInTenantScope(exportScope, () => pool.connect());
   let cleanupPromise: Promise<void> | null = null;
   const cleanup = () => {
@@ -807,62 +813,70 @@ export async function createPrivacyExportResponse(params: {
   const stream = new ReadableStream<Uint8Array>({
     pull(controller) {
       if (cancelled || closed) return;
-      activePull = runInTenantScope(exportScope, async () => {
-        try {
-          const next = await iterator.next();
-          if (cancelled) {
-            await closeWith("cancelled");
-            return;
-          }
-          if (!next.done) {
-            controller.enqueue(encoder.encode(next.value));
-            return;
-          }
-          const counts = next.value;
-          await cleanup();
-          await params.controls?.onComplete?.(counts);
-          const manifest = {
-            type: "manifest",
-            schema_version: EXPORT_SCHEMA,
-            export_id: exportId,
-            status: "complete",
-            started_at: plan.header.started_at,
-            completed_at: new Date().toISOString(),
-            duration_ms: Date.now() - started,
-            total_records: counts.totalRecords,
-            datasets: datasets.map((d) => ({
-              name: d.name,
-              rows: d.rows,
-              chunks: d.chunks,
-            })),
-            content_sha256: digest.copy().digest("hex"),
-            digest_rule:
-              "SHA-256 of UTF-8 bytes for every preceding NDJSON line, including each trailing newline; excludes this manifest line.",
-          };
-          closed = true;
-          params.controls?.onClose?.("complete");
-          controller.enqueue(encoder.encode(`${JSON.stringify(manifest)}\n`));
-          controller.close();
-        } catch {
-          await closeWith(cancelled ? "cancelled" : "error");
-          if (!cancelled) {
-            controller.enqueue(
-              encoder.encode(
-                `${JSON.stringify({
-                  type: "export_error",
-                  schema_version: EXPORT_SCHEMA,
-                  export_id: exportId,
-                  status: "incomplete",
-                  failed_at: new Date().toISOString(),
-                  error:
-                    "Export ended before completion. Discard this file; no completion manifest is valid.",
-                })}\n`,
-              ),
-            );
+      activePull = runInRequestTelemetry(requestTelemetry, () =>
+        runInTenantScope(exportScope, async () => {
+          try {
+            const next = await iterator.next();
+            if (cancelled) {
+              await closeWith("cancelled");
+              return;
+            }
+            if (!next.done) {
+              controller.enqueue(encoder.encode(next.value));
+              return;
+            }
+            const counts = next.value;
+            await cleanup();
+            await params.controls?.onComplete?.(counts);
+            const manifest = {
+              type: "manifest",
+              schema_version: EXPORT_SCHEMA,
+              export_id: exportId,
+              status: "complete",
+              started_at: plan.header.started_at,
+              completed_at: new Date().toISOString(),
+              duration_ms: Date.now() - started,
+              total_records: counts.totalRecords,
+              datasets: datasets.map((d) => ({
+                name: d.name,
+                rows: d.rows,
+                chunks: d.chunks,
+              })),
+              content_sha256: digest.copy().digest("hex"),
+              digest_rule:
+                "SHA-256 of UTF-8 bytes for every preceding NDJSON line, including each trailing newline; excludes this manifest line.",
+            };
+            closed = true;
+            params.controls?.onClose?.("complete");
+            controller.enqueue(encoder.encode(`${JSON.stringify(manifest)}\n`));
             controller.close();
+          } catch (error) {
+            await closeWith(cancelled ? "cancelled" : "error");
+            if (!cancelled) {
+              logDeferredRequestError(
+                requestTelemetry,
+                "privacy.export.stream_failed",
+                error,
+                { exportId, exportScope: params.scope },
+              );
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    type: "export_error",
+                    schema_version: EXPORT_SCHEMA,
+                    export_id: exportId,
+                    status: "incomplete",
+                    failed_at: new Date().toISOString(),
+                    error:
+                      "Export ended before completion. Discard this file; no completion manifest is valid.",
+                  })}\n`,
+                ),
+              );
+              controller.close();
+            }
           }
-        }
-      });
+        }),
+      );
       return activePull;
     },
     async cancel() {

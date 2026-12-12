@@ -2,7 +2,7 @@
 
 OpsPilot is a multi-workspace operations platform for small service agencies: bring in a client, scope a project, log delivery time, issue an invoice, record a payment, and see what remains to collect. CRM, sales, cash tracking, projects, HR, inventory, procurement, documents, assistant and approved workflows share one permission-aware workspace.
 
-**Current state:** a production-readiness engineering candidate for local and synthetic-data evaluation. The active branch includes twelve journaled PostgreSQL migrations, tenant/user row-level security, transactional financial replay protection, SQL-side reporting, and permission-scoped privacy exports and lifecycle controls. See the [release evidence and operating gates](PRODUCTION_READINESS.md).
+**Current state:** a production-readiness engineering candidate for local and synthetic-data evaluation. The active branch includes thirteen journaled PostgreSQL migrations, tenant/user row-level security, transactional financial replay protection, SQL-side reporting, permission-scoped privacy exports/lifecycle controls, and correlated operational telemetry with queue/pool/worker health. See the [release evidence and operating gates](PRODUCTION_READINESS.md).
 
 Next.js 16 · React 19 · TypeScript · PostgreSQL 16 · Drizzle ORM · Tailwind CSS 4
 
@@ -47,18 +47,26 @@ Next.js 16 · React 19 · TypeScript · PostgreSQL 16 · Drizzle ORM · Tailwind
 - Signed Stripe **test-mode** events reconcile plan state, renewal, refund, arrears and cancellation; recording a customer invoice payment is a ledger operation, not card or bank settlement.
 - A login-free `/demo` provides a tab-local fictional walkthrough without creating a database identity. Database-backed onboarding includes CRM CSV preview/confirm, first-run milestones and aggregate activation reporting.
 
+### Observability, pool and worker health
+
+- **Correlated redaction:** API routes propagate or generate UUID `X-Request-ID` values and emit fixed-field JSON 5xx telemetry; background iterations share a UUID correlation ID across workflow, mail and worker failures. Raw messages, SQL/parameters, query strings, auth material, payloads and personal identifiers are excluded.
+- **Bounded HTTP metrics:** authenticated operational health exposes per-route/process request and status counts, mean/max latency and fixed-bucket percentile upper bounds with bounded route cardinality.
+- **RLS-safe queue health:** indexed aggregate counters cover due age, retries and dead letters for mail and active-workspace workflows, plus 24-hour webhook processing. Intentional delays, approval waits and closing workspaces are not misreported as due backlog.
+- **PostgreSQL safeguards:** every process has validated pool/idle/acquisition/statement/lock/query/health deadlines, waiter high-water/timeout gauges and single-checkout health probes.
+- **Worker liveness:** durable startup/running/idle/stopping heartbeats distinguish active long iterations from stale or stuck workers; graceful shutdown, health CLIs and a Compose worker healthcheck support restart monitoring.
+
 ## Verification snapshot · 12 December 2026
 
-| Gate                           | Current synthetic-fixture result                                                                                                                                                             |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Native test suite              | **66/66 groups passed:** 29 core API/domain/security, 6 worker/provider, 8 RLS/ACL/pool, 10 financial integrity, 4 SQL reporting, 8 privacy lifecycle, and 1 durable `SIGKILL` replay        |
-| Build and static checks        | Secret-free production build generated **47/47** pages; TypeScript, ESLint and Drizzle schema-drift checks passed                                                                            |
-| Migration and role rehearsal   | **12** journal entries; migrations and explicit runtime grants applied twice to fresh test, seeded-demo and empty production-preview databases                                               |
-| Isolation and lifecycle probes | **41** public tables and **34** RLS tables; restricted runtime ACLs, cross-tenant denial, concurrent revocation, export cancellation/failure cleanup and purge receipt/erasure checks passed |
-| Worker and preview smoke       | Demo seed/reseed was idempotent; fixture worker, production-configured worker, metrics and HTTP security-header/auth checks passed                                                           |
-| Dependencies                   | `npm audit --omit=dev`: **0 vulnerabilities**; four moderate development-only Drizzle/esbuild advisories remain documented                                                                   |
+| Gate                           | Current synthetic-fixture result                                                                                                                                                                              |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native test suite              | **73/73 groups passed:** 29 core API/domain/security, 6 worker/provider, 8 RLS/ACL/pool, 10 financial integrity, 4 SQL reporting, 8 privacy lifecycle, 7 observability/health, and 1 durable `SIGKILL` replay |
+| Build and static checks        | Secret-free production build generated **47/47** pages; TypeScript, ESLint and Drizzle schema-drift checks passed                                                                                             |
+| Migration and role rehearsal   | **13** journal entries; migrations and explicit runtime grants applied twice to fresh test, seeded-demo and empty production-preview databases                                                                |
+| Isolation and lifecycle probes | **42** public tables and **34** RLS tables; restricted runtime ACLs, cross-tenant denial, concurrent revocation, export cleanup and purge receipt/erasure checks passed                                       |
+| Worker and preview smoke       | Seed/reseed remained idempotent; persistent/`--once` workers, stale/failure/stuck/recovery probes, pool deadlines, authenticated health and HTTP security-header/auth checks passed                           |
+| Dependencies                   | `npm audit --omit=dev`: **0 vulnerabilities**; four moderate development-only Drizzle/esbuild advisories remain documented                                                                                    |
 
-These measurements come from disposable PostgreSQL 16 fixtures, not customer records. Exact commands, failure-injection coverage and evidence limits are recorded in the [RLS](docs/EVIDENCE_P0_01_RLS_2026-12-12.md), [financial integrity](docs/EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md), [SQL reporting](docs/EVIDENCE_P0_06_REPORTING_2026-12-12.md) and [privacy lifecycle](docs/EVIDENCE_P0_07_PRIVACY_LIFECYCLE_2026-12-12.md) reports. Remaining hosted infrastructure, external-provider, recovery, sustained-load and observability work is tracked in the [engineering backlog](ENGINEERING_BACKLOG.md).
+These measurements come from disposable PostgreSQL 16 fixtures, not customer records. Exact commands, failure-injection coverage and evidence limits are recorded in the [RLS](docs/EVIDENCE_P0_01_RLS_2026-12-12.md), [financial integrity](docs/EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md), [SQL reporting](docs/EVIDENCE_P0_06_REPORTING_2026-12-12.md), [privacy lifecycle](docs/EVIDENCE_P0_07_PRIVACY_LIFECYCLE_2026-12-12.md) and [observability/health](docs/EVIDENCE_P0_08_OBSERVABILITY_2026-12-12.md) reports. Remaining hosted infrastructure, external-provider, recovery, sustained-load, multi-replica telemetry aggregation and alerting/SLO work is tracked in the [engineering backlog](ENGINEERING_BACKLOG.md).
 
 ## Run locally
 
@@ -70,7 +78,7 @@ On a Docker host, run:
 bash scripts/rehearse-compose.sh
 ```
 
-The script creates an isolated database and private mail catcher, checks signup across a worker restart, and cleans up its stack. For an interactive Compose workspace that retains its data, follow the [deployment runbook](DEPLOYMENT_RUNBOOK.md).
+The script creates an isolated database and private mail catcher, waits for web and heartbeat-backed worker health, checks authenticated operational telemetry and signup across a worker restart, and cleans up its stack. For an interactive Compose workspace that retains its data, follow the [deployment runbook](DEPLOYMENT_RUNBOOK.md).
 
 ### Native development
 
@@ -102,11 +110,13 @@ Use an isolated loopback `*_test` database, fixture mail, disabled external AI a
 ```bash
 npm run lint
 npm run typecheck
-env -u DATABASE_URL -u OPSPILOT_SECRET_KEY NEXT_TELEMETRY_DISABLED=1 npm run build
+env -u DATABASE_URL -u MIGRATOR_DATABASE_URL -u OPSPILOT_SECRET_KEY -u OPSPILOT_HEALTH_TOKEN NEXT_TELEMETRY_DISABLED=1 npm run build
 npm test
 npm run worker -- --once
 npm run metrics
 ```
+
+With a **continuous** synthetic worker running, `npm run health` and `npm run health:worker` check aggregate operational and worker health (exit 0 healthy, 1 otherwise). See [operations telemetry and health](docs/OBSERVABILITY.md) for `OPSPILOT_HEALTH_TOKEN`, `/api/health/operations`, pool budgets and threshold tuning. A completed `--once` worker intentionally marks itself stopped, so it is not continuous-worker health evidence.
 
 Never point the fixture suite at a shared or real-data database.
 
@@ -124,10 +134,10 @@ This engagement path is also covered by the [browser test](tests/browser.test.ts
 
 - `src/app/` — Next.js App Router pages and same-origin JSON route handlers.
 - `src/components/` — application shell, workspace providers and module UI.
-- `src/lib/` — authentication, permissions, financial controls, exports, lifecycle, billing, mail and automation domain logic.
+- `src/lib/` — authentication, permissions, financial controls, exports, lifecycle, billing, mail, automation, telemetry and operational-health logic.
 - `src/db/` and `drizzle/` — typed schema, tenant scope, journaled migrations and snapshots.
-- `scripts/` — migration-owner, worker, metrics, purge and rehearsal commands.
-- `tests/` — native HTTP/domain, RLS, concurrency, financial, reporting, privacy and restart fixtures.
+- `scripts/` — migration-owner, worker, operational/worker health, metrics, purge and rehearsal commands.
+- `tests/` — native HTTP/domain, RLS, concurrency, financial, reporting, privacy, observability and restart fixtures.
 - `docs/` — API, deployment, privacy operations and dated engineering evidence.
 
 ## Documentation
@@ -138,6 +148,7 @@ This engagement path is also covered by the [browser test](tests/browser.test.ts
 | Engineering history and prioritized work     | [Changelog](CHANGELOG.md), [engineering backlog](ENGINEERING_BACKLOG.md), [task ledger](TASKS.md), [implementation roadmap](IMPLEMENTATION_ROADMAP.md)                                                            |
 | Security and release evidence                | [Security register](SECURITY_AUDIT.md), [security controls](docs/SECURITY.md), [release readiness](PRODUCTION_READINESS.md)                                                                                       |
 | Deployment and recovery                      | [Environment setup](ENVIRONMENT_SETUP.md), [deployment](docs/DEPLOYMENT.md), [architecture](PRODUCTION_ARCHITECTURE.md), [backup and recovery](BACKUP_AND_RECOVERY.md), [incident response](INCIDENT_RESPONSE.md) |
+| Telemetry and runtime health                 | [Operations guide](docs/OBSERVABILITY.md), [P0-08 evidence](docs/EVIDENCE_P0_08_OBSERVABILITY_2026-12-12.md)                                                                                                      |
 | Privacy and data operations                  | [Counsel-review privacy draft](PRIVACY_AND_DATA.md), [export/closure/purge runbook](docs/PRIVACY_OPERATIONS.md), [proposed DPA schedules](DPA_DRAFT.md)                                                           |
 | Market learning and positioning              | [Market opportunity](MARKET_OPPORTUNITY.md), [customer personas](CUSTOMER_PERSONAS.md), [competitor analysis](COMPETITOR_ANALYSIS.md), [positioning](POSITIONING.md), [GTM strategy](GTM_STRATEGY.md)             |
 

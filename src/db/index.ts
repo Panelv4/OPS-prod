@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool, type PoolClient, type QueryConfig } from "pg";
 import * as schema from "./schema";
+import { logServiceError } from "@/lib/observability";
 import {
   captureTenantScope,
   currentTenantScope,
@@ -18,26 +19,105 @@ type QueryCallback = (error: Error | null, result?: unknown) => void;
 
 const globalForDb = globalThis as typeof globalThis & {
   __arenaNextJsPostgresqlPool?: Pool;
+  __opspilotPoolTelemetry?: {
+    waitingHighWaterMark: number;
+    acquisitionTimeouts: number;
+  };
 };
 
-const poolMax = Number(process.env.DB_POOL_MAX || 8);
-if (!Number.isInteger(poolMax) || poolMax < 1 || poolMax > 50)
-  throw new Error("DB_POOL_MAX must be an integer between 1 and 50.");
+const poolTelemetry = (globalForDb.__opspilotPoolTelemetry ??= {
+  waitingHighWaterMark: 0,
+  acquisitionTimeouts: 0,
+});
+
+function boundedMs(name: string, fallback: number, min: number, max: number) {
+  const raw = process.env[name];
+  const value = raw === undefined ? fallback : Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max)
+    throw new Error(`${name} must be an integer between ${min} and ${max}.`);
+  return value;
+}
+
+const statementTimeoutMs = boundedMs(
+  "DB_STATEMENT_TIMEOUT_MS",
+  15_000,
+  100,
+  120_000,
+);
+const queryTimeoutMs = boundedMs(
+  "DB_QUERY_TIMEOUT_MS",
+  statementTimeoutMs + 3_000,
+  100,
+  130_000,
+);
+if (queryTimeoutMs <= statementTimeoutMs)
+  throw new Error(
+    "DB_QUERY_TIMEOUT_MS must exceed DB_STATEMENT_TIMEOUT_MS so PostgreSQL can cancel work first.",
+  );
+
+const rawAllowExitOnIdle = process.env.DB_POOL_ALLOW_EXIT_ON_IDLE ?? "1";
+if (!["0", "1"].includes(rawAllowExitOnIdle))
+  throw new Error("DB_POOL_ALLOW_EXIT_ON_IDLE must be 0 or 1.");
+const allowExitOnIdle = rawAllowExitOnIdle === "1";
+
+const poolLimits = {
+  max: boundedMs("DB_POOL_MAX", 8, 1, 50),
+  idleTimeoutMs: boundedMs("DB_POOL_IDLE_TIMEOUT_MS", 30_000, 100, 300_000),
+  connectionTimeoutMs: boundedMs(
+    "DB_POOL_CONNECTION_TIMEOUT_MS",
+    5_000,
+    100,
+    60_000,
+  ),
+  statementTimeoutMs,
+  lockTimeoutMs: boundedMs("DB_LOCK_TIMEOUT_MS", 5_000, 100, 60_000),
+  idleInTransactionTimeoutMs: boundedMs(
+    "DB_IDLE_IN_TRANSACTION_TIMEOUT_MS",
+    20_000,
+    100,
+    120_000,
+  ),
+  queryTimeoutMs,
+  allowExitOnIdle,
+};
+
+function recordPoolWaiter(rawPool: Pool) {
+  poolTelemetry.waitingHighWaterMark = Math.max(
+    poolTelemetry.waitingHighWaterMark,
+    rawPool.waitingCount,
+  );
+}
+
+function recordPoolAcquisitionFailure(error: unknown) {
+  if (
+    error instanceof Error &&
+    /timeout exceeded when trying to connect/i.test(error.message)
+  )
+    poolTelemetry.acquisitionTimeouts += 1;
+}
 
 function createPool(): Pool {
   const bindings = new WeakMap<PoolClient, TenantScope>();
   const rawPool = new Pool({
     connectionString: databaseUrl,
-    max: poolMax,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
-    statement_timeout: 15_000,
-    lock_timeout: 5_000,
-    idle_in_transaction_session_timeout: 20_000,
-    query_timeout: 18_000,
+    max: poolLimits.max,
+    idleTimeoutMillis: poolLimits.idleTimeoutMs,
+    connectionTimeoutMillis: poolLimits.connectionTimeoutMs,
+    allowExitOnIdle: poolLimits.allowExitOnIdle,
+    statement_timeout: poolLimits.statementTimeoutMs,
+    lock_timeout: poolLimits.lockTimeoutMs,
+    idle_in_transaction_session_timeout: poolLimits.idleInTransactionTimeoutMs,
+    query_timeout: poolLimits.queryTimeoutMs,
     keepAlive: true,
-    application_name: process.env.OPSPILOT_SERVICE || "opspilot-web",
+    application_name: /^[a-z0-9][a-z0-9-]{0,62}$/.test(
+      process.env.OPSPILOT_SERVICE || "",
+    )
+      ? process.env.OPSPILOT_SERVICE
+      : "opspilot-web",
   });
+  rawPool.on("error", (error) =>
+    logServiceError("postgres.pool.idle_client_error", error),
+  );
 
   const bindScope = async (client: PoolClient, scope: TenantScope) => {
     const previous = bindings.get(client);
@@ -166,17 +246,21 @@ function createPool(): Pool {
     Object.defineProperty(normalized, queryScope, { value: scope });
     return runInTenantScope(scope, () => {
       if (callback) {
-        rawPool.query(normalized, (error: Error | null, result: unknown) =>
-          runInTenantScope(scope, () => callback(error, result)),
-        );
+        rawPool.query(normalized, (error: Error | null, result: unknown) => {
+          if (error) recordPoolAcquisitionFailure(error);
+          runInTenantScope(scope, () => callback(error, result));
+        });
+        recordPoolWaiter(rawPool);
         return undefined;
       }
       return new Promise((resolve, reject) => {
-        rawPool.query(normalized, (error: Error | null, result: unknown) =>
+        rawPool.query(normalized, (error: Error | null, result: unknown) => {
+          if (error) recordPoolAcquisitionFailure(error);
           runInTenantScope(scope, () =>
             error ? reject(error) : resolve(result),
-          ),
-        );
+          );
+        });
+        recordPoolWaiter(rawPool);
       });
     });
   };
@@ -192,6 +276,7 @@ function createPool(): Pool {
       ) => void,
     ) => {
       rawPool.connect((error, client, release) => {
+        if (error) recordPoolAcquisitionFailure(error);
         runInTenantScope(scope, () => {
           if (error || !client) {
             done(error ?? new Error("PostgreSQL client acquisition failed."));
@@ -213,16 +298,19 @@ function createPool(): Pool {
           done(null, scopedClient, releaseScoped);
         });
       });
+      recordPoolWaiter(rawPool);
     };
     if (typeof callback === "function") {
       acquire((error, client, release) =>
-        (
-          callback as (
-            error: Error | null,
-            client?: PoolClient,
-            release?: Release,
-          ) => void
-        )(error, client, release),
+        runInTenantScope(scope, () =>
+          (
+            callback as (
+              error: Error | null,
+              client?: PoolClient,
+              release?: Release,
+            ) => void
+          )(error, client, release),
+        ),
       );
       return undefined;
     }
@@ -249,6 +337,18 @@ function createPool(): Pool {
 }
 
 export const pool = globalForDb.__arenaNextJsPostgresqlPool ?? createPool();
+
+export function getPoolTelemetrySnapshot() {
+  return {
+    total: pool.totalCount,
+    idle: pool.idleCount,
+    active: pool.totalCount - pool.idleCount,
+    waiting: pool.waitingCount,
+    waitingHighWaterMark: poolTelemetry.waitingHighWaterMark,
+    acquisitionTimeouts: poolTelemetry.acquisitionTimeouts,
+    limits: { ...poolLimits },
+  };
+}
 
 if (process.env.NODE_ENV !== "production") {
   globalForDb.__arenaNextJsPostgresqlPool = pool;
