@@ -86,7 +86,7 @@ The script creates an isolated database and private mail catcher, waits for web 
 
 ### Native development
 
-Requirements: Node.js **22–24**, npm and PostgreSQL **16**. Use a private SMTP catcher for mailbox flows.
+Requirements: Node.js **22.x** (the pinned CI, container and Vercel runtime), npm and PostgreSQL **16**. Use a private SMTP catcher for mailbox flows.
 
 1. Follow [environment setup](ENVIRONMENT_SETUP.md) to create separate migrator/runtime roles and configure the server-only environment.
 2. Install dependencies with `npm ci`.
