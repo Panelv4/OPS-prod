@@ -6,6 +6,10 @@ OpsPilot is a multi-workspace operations platform for small service agencies: br
 
 Next.js 16 · React 19 · TypeScript · PostgreSQL 16 · Drizzle ORM · Tailwind CSS 4
 
+![OpsPilot workspace dashboard showing financial and operational KPIs, quick actions, six-month recorded cash flow, and the sales pipeline](docs/assets/opspilot-dashboard.png)
+
+_The authenticated workspace dashboard populated with fictional records. Cash figures represent posted inflows and outflows, not accrual accounting._
+
 ## Major engineering improvements
 
 ### Tenant isolation and application security
