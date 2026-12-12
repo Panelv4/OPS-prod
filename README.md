@@ -72,6 +72,12 @@ _The authenticated workspace dashboard populated with fictional records. Cash fi
 
 These measurements come from disposable PostgreSQL 16 fixtures, not customer records. Exact commands, failure-injection coverage and evidence limits are recorded in the [RLS](docs/EVIDENCE_P0_01_RLS_2026-12-12.md), [financial integrity](docs/EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md), [SQL reporting](docs/EVIDENCE_P0_06_REPORTING_2026-12-12.md), [privacy lifecycle](docs/EVIDENCE_P0_07_PRIVACY_LIFECYCLE_2026-12-12.md) and [observability/health](docs/EVIDENCE_P0_08_OBSERVABILITY_2026-12-12.md) reports. Remaining hosted infrastructure, external-provider, recovery, sustained-load, multi-replica telemetry aggregation and alerting/SLO work is tracked in the [engineering backlog](ENGINEERING_BACKLOG.md).
 
+## Vercel
+
+Vercel hosts the Next.js web app; the always-on mail/workflow worker must run separately (for example from `Dockerfile` with `npm run worker`). The web app needs managed PostgreSQL with direct or session pooling, transactional SMTP, a generated `OPSPILOT_SECRET_KEY`, and `APP_ORIGIN` set to its canonical HTTPS origin. Keep `BILLING_MODE=off` unless a dedicated Stripe test setup is explicitly authorized. Apply migrations with a separate migrator role before starting the web/worker; do not put migrator credentials in Vercel. See [deployment documentation](docs/DEPLOYMENT.md) and the [environment template](.env.example).
+
+`vercel.json` uses Node 22 and installs from the checkout. If Vercel cannot link GitHub, a manual file deployment can supply the bootstrap script and config; it fetches the pinned public source revision only when no checkout is present. Connect GitHub in Vercel for automatic deployments from future commits.
+
 ## Run locally
 
 ### Disposable Compose rehearsal
