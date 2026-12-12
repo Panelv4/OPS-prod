@@ -72,18 +72,37 @@ jobs:
           printf 'OPSPILOT_TEST_MIGRATOR_DSN_FILE=%s\n' "$migrator_dsn_file" >> "$GITHUB_ENV"
           unset DATABASE_URL
           printf 'DATABASE_URL=postgresql://opspilot_runtime:%s@127.0.0.1:5432/opspilot_test\nOPSPILOT_SECRET_KEY=%s\n' "$OPSPILOT_RUNTIME_PASSWORD" "$vault" >> "$GITHUB_ENV"
-      - name: Verify server and worker as the restricted runtime role
+      - name: Start restricted-runtime production server
         run: |
           set -euo pipefail
           node tests/ops-rehearsal.mjs acl
-          OPSPILOT_SERVICE=opspilot-ci-web node node_modules/next/dist/bin/next start -H 127.0.0.1 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || :; rm -f "$OPSPILOT_TEST_MIGRATOR_DSN_FILE"' EXIT
+          web_log="$RUNNER_TEMP/opspilot-ci-web.log"
+          web_pid="$RUNNER_TEMP/opspilot-ci-web.pid"
+          nohup env OPSPILOT_SERVICE=opspilot-ci-web node node_modules/next/dist/bin/next start -H 127.0.0.1 >"$web_log" 2>&1 </dev/null &
+          printf '%s\n' "$!" > "$web_pid"
           curl --silent --fail --retry 15 --retry-connrefused --retry-delay 1 "$TEST_BASE_URL/api/health"
-          npm test
-          rm -f "$OPSPILOT_TEST_MIGRATOR_DSN_FILE"
-          CHROMIUM_PATH=$(command -v google-chrome) npm run test:browser
-          npm run worker -- --once
+      - name: Run native API, worker, RLS, financial, privacy and health suites
+        run: npm test
+      - name: Remove temporary migrator DSN before browser and runtime checks
+        run: rm -f "$OPSPILOT_TEST_MIGRATOR_DSN_FILE"
+      - name: Run Chromium engagement and security journeys
+        run: |
+          set -euo pipefail
+          chrome=$(command -v google-chrome)
+          printf 'Browser: %s\n' "$($chrome --version)"
+          CHROMIUM_PATH="$chrome" npm run test:browser
+      - name: Run one-shot restricted-runtime worker
+        run: npm run worker -- --once
+      - name: Print web telemetry after a verification failure
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/opspilot-ci-web.log"
+      - name: Stop fixture server and remove temporary credentials
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/opspilot-ci-web.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/opspilot-ci-web.pid")" 2>/dev/null || :
+          fi
+          rm -f "$RUNNER_TEMP/opspilot-ci-web.pid" "$OPSPILOT_TEST_MIGRATOR_DSN_FILE"
   container:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
