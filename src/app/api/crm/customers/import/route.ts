@@ -4,7 +4,7 @@ import { parse } from "csv-parse/sync";
 import { z } from "zod";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { tenants, customers } from "@/db/schema";
+import { customers } from "@/db/schema";
 import { ApiError, handleApiError, requireAuth } from "@/lib/auth";
 import { readJson } from "@/lib/http";
 import { recordAuditLog } from "@/lib/audit";
@@ -46,11 +46,6 @@ export const POST = withRequestScope(async function POST(request: Request) {
     }
     const rows = z.array(row).min(1).max(200).parse(raw);
     return await db.transaction(async (tx) => {
-      await tx
-        .select({ id: tenants.id })
-        .from(tenants)
-        .where(eq(tenants.id, ctx.tenantId))
-        .for("update");
       const existing = await tx
         .select({ email: customers.email })
         .from(customers)
@@ -69,27 +64,36 @@ export const POST = withRequestScope(async function POST(request: Request) {
         seen.add(r.email);
         return true;
       });
+      let insertedCount = 0;
       if (confirm && add.length) {
-        await tx
+        // A concurrent customer create/conversion may win an email after preview.
+        // The unique identity index arbitrates; count only rows actually added.
+        const inserted = await tx
           .insert(customers)
-          .values(add.map((r) => ({ ...r, tenantId: ctx.tenantId })));
-        await recordAuditLog(
-          {
-            tenantId: ctx.tenantId,
-            userId: ctx.user.id,
-            actorName: ctx.user.fullName,
-            action: "customer.imported",
-            module: "crm",
-            entityType: "customer",
-            summary: "",
-          },
-          tx,
-        );
+          .values(add.map((r) => ({ ...r, tenantId: ctx.tenantId })))
+          .onConflictDoNothing()
+          .returning({ id: customers.id });
+        insertedCount = inserted.length;
+        if (insertedCount) {
+          await recordAuditLog(
+            {
+              tenantId: ctx.tenantId,
+              userId: ctx.user.id,
+              actorName: ctx.user.fullName,
+              action: "customer.imported",
+              module: "crm",
+              entityType: "customer",
+              summary: `Imported ${insertedCount} customers from CSV`,
+            },
+            tx,
+          );
+        }
       }
+      const added = confirm ? insertedCount : add.length;
       return NextResponse.json({
         confirmed: confirm,
-        add: add.length,
-        skipped: rows.length - add.length,
+        add: added,
+        skipped: rows.length - added,
       });
     });
   } catch (err) {

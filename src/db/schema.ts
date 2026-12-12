@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   foreignKey,
   pgPolicy,
+  check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -317,6 +318,10 @@ export const customers = pgTable(
 
     index("customers_tenant_idx").on(t.tenantId),
     index("customers_email_idx").on(t.tenantId, t.email),
+    uniqueIndex("customers_tenant_email_unique_idx").on(
+      t.tenantId,
+      sql`lower(${t.email})`,
+    ),
   ],
 ).enableRLS();
 
@@ -551,6 +556,10 @@ export const purchaseOrders = pgTable(
 
     index("purchase_orders_tenant_idx").on(t.tenantId),
     uniqueIndex("purchase_orders_number_idx").on(t.tenantId, t.poNumber),
+    check(
+      "purchase_orders_settlement_chk",
+      sql`${t.totalCents} >= 0 and ${t.paidCents} >= 0 and ${t.balanceCents} >= 0 and ${t.paidCents} + ${t.balanceCents} = ${t.totalCents}`,
+    ),
   ],
 ).enableRLS();
 
@@ -820,6 +829,10 @@ export const transactions = pgTable(
       columns: [t.tenantId, t.projectId],
       foreignColumns: [projects.tenantId, projects.id],
     }),
+    check("transactions_amount_positive_chk", sql`${t.amountCents} > 0`),
+    uniqueIndex("transactions_reversal_once_idx")
+      .on(t.tenantId, t.reversalOfId)
+      .where(sql`${t.reversalOfId} is not null`),
     index("transactions_project_idx").on(t.tenantId, t.projectId),
     uniqueIndex("transactions_tenant_pair").on(t.tenantId, t.id),
     foreignKey({
@@ -1020,6 +1033,9 @@ export const payrollRuns = pgTable(
       t.employeeId,
       t.period,
     ),
+    uniqueIndex("payroll_transaction_once_idx")
+      .on(t.tenantId, t.transactionId)
+      .where(sql`${t.transactionId} is not null`),
   ],
 ).enableRLS();
 
@@ -1061,6 +1077,7 @@ export const projects = pgTable(
       foreignColumns: [customers.tenantId, customers.id],
     }),
     index("projects_tenant_idx").on(t.tenantId),
+    check("projects_spend_nonnegative_chk", sql`${t.spentCents} >= 0`),
   ],
 ).enableRLS();
 
@@ -1244,6 +1261,39 @@ export const workflowExecutions = pgTable(
     index("workflow_exec_tenant_idx").on(t.tenantId),
     index("workflow_exec_due_idx").on(t.status, t.runAfter),
     uniqueIndex("workflow_event_once_idx").on(t.workflowId, t.eventKey),
+  ],
+).enableRLS();
+
+// ============================================================================
+// 9B. FINANCIAL REQUEST IDEMPOTENCY (7-DAY REPLAY RECEIPTS)
+// ============================================================================
+
+export const idempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    operation: text("operation").notNull(),
+    requestHash: text("request_hash").notNull(),
+    responseStatus: integer("response_status"),
+    responseBody: jsonb("response_body").$type<Record<string, unknown>>(),
+    createdByUserId: integer("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    tenantPolicy(),
+    check("idempotency_expiry_chk", sql`${t.expiresAt} > ${t.createdAt}`),
+    uniqueIndex("idempotency_tenant_key_idx").on(t.tenantId, t.key),
+    index("idempotency_expiry_idx").on(t.expiresAt),
   ],
 ).enableRLS();
 

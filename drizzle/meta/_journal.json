@@ -64,6 +64,13 @@
       "when": 1797062041524,
       "tag": "0008_control_plane_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797063187026,
+      "tag": "0009_financial_integrity",
+      "breakpoints": true
     }
   ]
 }

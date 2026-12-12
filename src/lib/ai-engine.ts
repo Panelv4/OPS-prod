@@ -20,6 +20,7 @@ import { effectivePlan } from "./plans";
 import { decryptSecret, generateSecureToken } from "@/lib/security";
 import { buildWorkflowDraftFromPrompt } from "@/lib/automation";
 import type { AuthContext } from "@/lib/auth";
+import { canViewPayroll } from "@/lib/permissions";
 
 export interface AiQueryResult {
   answer: string;
@@ -50,6 +51,7 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
 
   // Finance
   let finance: {
+    payrollExcluded: boolean;
     totalRevenueCents: number;
     totalExpenseCents: number;
     netProfitCents: number;
@@ -77,6 +79,9 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
         and(
           eq(transactions.tenantId, tenantId),
           eq(transactions.status, "posted"),
+          canViewPayroll(permissions)
+            ? undefined
+            : ne(transactions.type, "payroll"),
         ),
       );
 
@@ -136,6 +141,7 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
       }));
 
     finance = {
+      payrollExcluded: !canViewPayroll(permissions),
       totalRevenueCents,
       totalExpenseCents,
       netProfitCents,

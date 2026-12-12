@@ -152,11 +152,16 @@ export default function ProcurementPage() {
     id: number,
     action: "approve" | "receive_goods" | "pay_vendor",
     okMsg: string,
+    settlement?: { expectedPaidCents: number; amountCents: number },
   ) => {
     try {
+      const key = settlement
+        ? `po-payout:${id}:${settlement.expectedPaidCents}:${settlement.amountCents}`
+        : null;
       await apiFetch("/api/procurement", {
         method: "PATCH",
-        body: JSON.stringify({ id, action }),
+        headers: key ? { "Idempotency-Key": key } : undefined,
+        body: JSON.stringify({ id, action, ...settlement }),
       });
       toast(okMsg);
       load();
@@ -293,6 +298,10 @@ export default function ProcurementPage() {
                                 po.id,
                                 "pay_vendor",
                                 "Vendor settled — Posted to Finance ledger!",
+                                {
+                                  expectedPaidCents: po.paidCents,
+                                  amountCents: po.balanceCents,
+                                },
                               )
                             }
                             className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white dark:bg-slate-700"

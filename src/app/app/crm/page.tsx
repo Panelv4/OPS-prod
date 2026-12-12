@@ -144,6 +144,8 @@ export default function CrmPage() {
     subject: "",
     content: "",
   });
+  const [conversionLead, setConversionLead] = useState<LeadRow | null>(null);
+  const [conversionEmail, setConversionEmail] = useState("");
 
   const loadData = useCallback(async () => {
     try {
@@ -244,13 +246,27 @@ export default function CrmPage() {
     }
   };
 
-  const convertLead = async (id: number) => {
+  const convertLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!conversionLead) return;
     try {
-      await apiFetch("/api/crm/leads", {
-        method: "PATCH",
-        body: JSON.stringify({ id, convertToCustomer: true }),
-      });
-      toast("Converted lead to Customer & marked Won");
+      const res = await apiFetch<{ reusedCustomer: boolean }>(
+        "/api/crm/leads",
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            id: conversionLead.id,
+            email: conversionEmail,
+            convertToCustomer: true,
+          }),
+        },
+      );
+      toast(
+        res.reusedCustomer
+          ? "Linked lead to the existing customer & marked Won"
+          : "Converted lead to Customer & marked Won",
+      );
+      setConversionLead(null);
       loadData();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Error", "error");
@@ -483,7 +499,10 @@ export default function CrmPage() {
                           {!lead.customerId && lead.stage !== "lost" && (
                             <button
                               type="button"
-                              onClick={() => convertLead(lead.id)}
+                              onClick={() => {
+                                setConversionLead(lead);
+                                setConversionEmail(lead.email || "");
+                              }}
                               className="inline-flex items-center gap-0.5 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
                             >
                               Convert <ArrowRight className="h-3 w-3" />
@@ -1008,6 +1027,46 @@ export default function CrmPage() {
             </div>
           </div>
         )}
+      </Modal>
+      <Modal
+        open={Boolean(conversionLead)}
+        onClose={() => setConversionLead(null)}
+        title="Convert lead to customer"
+        subtitle="The workspace email identifies the customer. Existing emails are linked instead of duplicated."
+      >
+        <form onSubmit={convertLead} className="space-y-4">
+          <div className="rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-900">
+            <div className="font-semibold">{conversionLead?.title}</div>
+            <div className="mt-1 text-slate-500">
+              {conversionLead?.contactName} · {conversionLead?.company}
+            </div>
+          </div>
+          <label htmlFor="convert-lead-email" className="op-label">
+            Customer email
+          </label>
+          <input
+            id="convert-lead-email"
+            type="email"
+            required
+            maxLength={150}
+            value={conversionEmail}
+            onChange={(e) => setConversionEmail(e.target.value)}
+            className="op-input"
+            placeholder="contact@company.com"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConversionLead(null)}
+              className="op-btn-secondary text-xs"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="op-btn-primary text-xs">
+              Convert & mark Won
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

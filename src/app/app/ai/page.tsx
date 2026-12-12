@@ -1,7 +1,7 @@
 "use client";
 import { useLoadEffect } from "@/components/providers/useLoadEffect";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   Send,
@@ -15,6 +15,7 @@ import {
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import { Modal, PageHeader, SectionTabs } from "@/components/ui/primitives";
 import type { AiPendingAction } from "@/db/schema";
+import { newClientIdempotencyKey } from "@/lib/client-idempotency";
 
 const SAMPLE_PROMPTS = [
   "What are our recorded inflows this month?",
@@ -72,6 +73,7 @@ export default function AiPage() {
 
   // Receipt extractor
   const [rawReceipt, setRawReceipt] = useState("");
+  const receiptKeyRef = useRef<string | null>(null);
   const [extracted, setExtracted] = useState<ExtractedReceipt | null>(null);
 
   // Provider configuration modal
@@ -157,6 +159,12 @@ export default function AiPage() {
         savedTransaction: unknown;
       }>("/api/ai", {
         method: "POST",
+        headers: saveAsExpense
+          ? {
+              "Idempotency-Key": (receiptKeyRef.current ||=
+                newClientIdempotencyKey()),
+            }
+          : undefined,
         body: JSON.stringify({
           action: "extract_receipt",
           rawText: rawReceipt,
@@ -165,6 +173,7 @@ export default function AiPage() {
       });
       setExtracted(res.extracted);
       if (saveAsExpense && res.savedTransaction) {
+        receiptKeyRef.current = null;
         toast("Confirmed & posted extracted receipt to Finance ledger!");
       } else {
         toast("Extracted structured invoice/receipt fields");
@@ -457,6 +466,7 @@ export default function AiPage() {
               placeholder="Paste the vendor, receipt date, reference and total. Missing fields stay unknown. Text only; no image OCR."
               onChange={(e) => {
                 setRawReceipt(e.target.value);
+                receiptKeyRef.current = null;
                 setExtracted(null);
               }}
               className="op-input font-mono text-xs"

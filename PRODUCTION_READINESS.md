@@ -8,9 +8,15 @@
 | Pilot with an agency's actual client or employee records | **NO-GO** | The disposable container gate passed. Hosted ingress/access, real sender, off-site recovery, privacy and independent review gates remain open |
 | Sell subscriptions or announce a launch | **NO-GO** | Only `off` and `stripe_test` billing exist. No hosted provider rehearsal, authorized merchant, validated willingness to pay or founder sign-off |
 
-## What was verified
+## Current engineering addendum · 12 December 2026
 
-Tests ran on this branch (`arena/2a99e11b-ops-prod`, archive baseline `ef0fdd3`), on Linux with Node **22.22.3**, npm **10.9.8**, PostgreSQL **16.15** and Chromium **153**. The initial release verification used a new loopback `*_test` database, a separately installed runtime with **production dependencies only**, and fictional identities. That baseline ran natively; the separate Linux Docker/CI rehearsal below tested the packaged services. [The original inventory](AUDIT.md) records why the ZIP's 20 passing test groups did not establish release readiness.
+The November evidence below is retained as a historical point-in-time report for that older revision. The active `arena/92dceaa2-ops-prod` transformation from `c36d002` has subsequently added dependency remediation (`c1992ee`), tenant/user PostgreSQL RLS (`7457644`; [P0-01 evidence](docs/EVIDENCE_P0_01_RLS_2026-12-12.md)), and financial/CRM/payroll integrity migration `0009` ([financial evidence](docs/EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md)). Current native gates are **53/53 tests**, **44/44** production-build pages, and zero production dependency vulnerabilities on synthetic PG16 fixtures. See [the live prioritized backlog](ENGINEERING_BACKLOG.md) and [mandatory 0009 preflight](docs/DEPLOYMENT.md).
+
+The release decision is unchanged: **NO-GO for real customer data, public deployment or paid launch.** SQL aggregation/pagination, privacy lifecycle, structured observability, HR/provider transaction boundaries, credential/encryption improvements, encrypted off-site/PITR recovery, sustained load/browser/accessibility and authorized hosted/external-provider gates remain open. Earlier container/Chromium results do not constitute a rerun of those checks on this new revision.
+
+## Historical November 2026 verification
+
+Tests ran on the earlier branch (`arena/2a99e11b-ops-prod`, archive baseline `ef0fdd3`), on Linux with Node **22.22.3**, npm **10.9.8**, PostgreSQL **16.15** and Chromium **153**. The initial release verification used a new loopback `*_test` database, a separately installed runtime with **production dependencies only**, and fictional identities. That baseline ran natively; the separate Linux Docker/CI rehearsal below tested the packaged services. [The original inventory](AUDIT.md) records why the ZIP's 20 passing test groups did not establish release readiness.
 
 | Check | Observed result | Limit of the evidence |
 |---|---|---|

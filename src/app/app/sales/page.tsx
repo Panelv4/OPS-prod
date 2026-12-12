@@ -1,7 +1,7 @@
 "use client";
 import { useLoadEffect } from "@/components/providers/useLoadEffect";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -22,6 +22,7 @@ import {
   StatusPill,
 } from "@/components/ui/primitives";
 import { formatMoney } from "@/lib/finance";
+import { newClientIdempotencyKey } from "@/lib/client-idempotency";
 
 interface InvoiceRow {
   id: number;
@@ -76,6 +77,8 @@ export default function SalesPage() {
     searchParams.get("new") === "invoice",
   );
   const [payModal, setPayModal] = useState<InvoiceRow | null>(null);
+  const payKeyRef = useRef<string | null>(null);
+  const refundKeyRef = useRef<string | null>(null);
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState("RTGS / Bank Transfer");
 
@@ -229,8 +232,10 @@ export default function SalesPage() {
     e.preventDefault();
     if (!payModal) return;
     try {
+      const key = (payKeyRef.current ||= newClientIdempotencyKey());
       await apiFetch("/api/sales/invoices", {
         method: "PATCH",
+        headers: { "Idempotency-Key": key },
         body: JSON.stringify({
           id: payModal.id,
           action: "record_payment",
@@ -238,6 +243,7 @@ export default function SalesPage() {
           paymentMethod: payMethod,
         }),
       });
+      payKeyRef.current = null;
       setPayModal(null);
       toast("Payment recorded & posted to Finance ledger");
       loadData();
@@ -250,8 +256,10 @@ export default function SalesPage() {
     e.preventDefault();
     if (!refundModal) return;
     try {
+      const key = (refundKeyRef.current ||= newClientIdempotencyKey());
       await apiFetch("/api/sales/invoices", {
         method: "PATCH",
+        headers: { "Idempotency-Key": key },
         body: JSON.stringify({
           id: refundModal.id,
           action: "refund",
@@ -259,6 +267,7 @@ export default function SalesPage() {
           reason: refundReason,
         }),
       });
+      refundKeyRef.current = null;
       setRefundModal(null);
       toast("Refund recorded in the workspace ledger");
       loadData();
@@ -439,6 +448,7 @@ export default function SalesPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              payKeyRef.current = newClientIdempotencyKey();
                               setPayModal(d);
                               setPayAmount(String(d.balanceCents / 100));
                             }}
@@ -471,6 +481,7 @@ export default function SalesPage() {
                         <button
                           type="button"
                           onClick={() => {
+                            refundKeyRef.current = newClientIdempotencyKey();
                             setRefundModal(d);
                             setRefundAmount(
                               String((d.paidCents - d.refundedCents) / 100),

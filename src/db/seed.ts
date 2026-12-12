@@ -1417,7 +1417,6 @@ export const ensureSeeded = withTenantScopeBoundary(
         description:
           "Next-generation treasury dashboard, multi-currency reconciliation, and SSO rollout.",
         budgetCents: 120000000,
-        spentCents: 74000000,
         status: "active",
         startDate: isoDateOffset(-45),
         deadline: isoDateOffset(25),
@@ -1432,7 +1431,6 @@ export const ensureSeeded = withTenantScopeBoundary(
         description:
           "Headless e-commerce experience plus flagship store workstation deployment.",
         budgetCents: 65000000,
-        spentCents: 41000000,
         status: "active",
         startDate: isoDateOffset(-30),
         deadline: isoDateOffset(18),
@@ -1447,7 +1445,6 @@ export const ensureSeeded = withTenantScopeBoundary(
         description:
           "HIPAA/DISHA-aligned data warehouse migration and executive BI dashboards.",
         budgetCents: 50000000,
-        spentCents: 46500000,
         status: "delayed",
         startDate: isoDateOffset(-60),
         deadline: isoDateOffset(-4),
@@ -1456,6 +1453,56 @@ export const ensureSeeded = withTenantScopeBoundary(
       },
     ])
     .returning();
+
+  // Project spend is ledger-derived. These posted delivery costs replace the
+  // old free-text project totals and are also included in workspace expenses.
+  await db.insert(transactions).values([
+    {
+      tenantId: tId,
+      projectId: proj1.id,
+      customerId: insertedCustomers[0].id,
+      entryNumber: "TXN-PRJ-101",
+      type: "expense",
+      direction: "debit",
+      category: "Project Delivery",
+      amountCents: 74000000,
+      paymentMethod: "Bank Transfer",
+      transactionDate: isoDateOffset(-20),
+      description: "Veritas engineering, security and UAT delivery costs",
+      actorName: accountantUser.fullName,
+      createdByUserId: accountantUser.id,
+    },
+    {
+      tenantId: tId,
+      projectId: proj2.id,
+      customerId: insertedCustomers[1].id,
+      entryNumber: "TXN-PRJ-102",
+      type: "expense",
+      direction: "debit",
+      category: "Project Delivery",
+      amountCents: 41000000,
+      paymentMethod: "Bank Transfer",
+      transactionDate: isoDateOffset(-15),
+      description: "Storefront implementation and POS deployment costs",
+      actorName: accountantUser.fullName,
+      createdByUserId: accountantUser.id,
+    },
+    {
+      tenantId: tId,
+      projectId: proj3.id,
+      customerId: insertedCustomers[2].id,
+      entryNumber: "TXN-PRJ-103",
+      type: "expense",
+      direction: "debit",
+      category: "Project Delivery",
+      amountCents: 46500000,
+      paymentMethod: "Bank Transfer",
+      transactionDate: isoDateOffset(-10),
+      description: "Clinical data migration and validation delivery costs",
+      actorName: accountantUser.fullName,
+      createdByUserId: accountantUser.id,
+    },
+  ]);
 
   const insertedTasks = await db
     .insert(tasks)

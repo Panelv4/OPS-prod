@@ -347,14 +347,15 @@ const patchProjectSchema = z.discriminatedUnion("entity", [
     assigneeName: z.string().max(100).optional(),
     dueDate: z.string().optional(),
   }),
-  z.object({
-    entity: z.literal("project"),
-    id: z.number().int().positive(),
-    status: z
-      .enum(["planning", "active", "delayed", "on_hold", "completed"])
-      .optional(),
-    spent: z.number().min(0).optional(),
-  }),
+  z
+    .object({
+      entity: z.literal("project"),
+      id: z.number().int().positive(),
+      status: z
+        .enum(["planning", "active", "delayed", "on_hold", "completed"])
+        .optional(),
+    })
+    .strict(),
 ]);
 
 export const PATCH = withRequestScope(async function PATCH(request: Request) {
@@ -387,7 +388,6 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
       updatedAt: new Date(),
     };
     if (body.status) updates.status = body.status;
-    if (body.spent !== undefined) updates.spentCents = toCents(body.spent);
 
     const [updated] = await db
       .update(projects)

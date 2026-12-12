@@ -29,6 +29,7 @@ import {
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 import { dispatchWorkflowEvent } from "@/lib/automation";
+import { withFinancialIdempotency } from "@/lib/idempotency";
 
 async function postInvoiceStock(
   tx: Database,
@@ -410,8 +411,11 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "sales:write");
     const body = patchInvoiceSchema.parse(await readJson(request));
+    if (body.action === "refund" && !ctx.permissions.has("sales:refund")) {
+      throw new ApiError(403, "Your role lacks sales:refund permission.");
+    }
 
-    return await db.transaction(async (tx) => {
+    const execute = async (tx: Database) => {
       const [inv] = await tx
         .select()
         .from(invoices)
@@ -744,21 +748,19 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
               eq(products.tenantId, ctx.tenantId),
             ),
           );
-        await tx
-          .insert(stockMovements)
-          .values({
-            tenantId: ctx.tenantId,
-            productId: product.id,
-            movementType: "in",
-            quantityDelta: -movement.quantityDelta,
-            previousStock: product.stockQuantity,
-            newStock,
-            referenceType: "CANCELLATION",
-            referenceId: inv.invoiceNumber,
-            reason: "Cancelled unpaid invoice",
-            actorName: ctx.user.fullName,
-            createdByUserId: ctx.user.id,
-          });
+        await tx.insert(stockMovements).values({
+          tenantId: ctx.tenantId,
+          productId: product.id,
+          movementType: "in",
+          quantityDelta: -movement.quantityDelta,
+          previousStock: product.stockQuantity,
+          newStock,
+          referenceType: "CANCELLATION",
+          referenceId: inv.invoiceNumber,
+          reason: "Cancelled unpaid invoice",
+          actorName: ctx.user.fullName,
+          createdByUserId: ctx.user.id,
+        });
       }
       const [cancelled] = await tx
         .update(invoices)
@@ -769,7 +771,18 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
         .returning();
 
       return NextResponse.json({ invoice: cancelled });
-    });
+    };
+
+    if (body.action === "record_payment" || body.action === "refund") {
+      return await withFinancialIdempotency(
+        ctx,
+        request,
+        `invoice.${body.action}`,
+        body,
+        execute,
+      );
+    }
+    return await db.transaction(execute);
   } catch (err) {
     return handleApiError(err);
   }

@@ -4,12 +4,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import {
-  customerCommunications,
-  tenants,
-  customers,
-  invoices,
-} from "@/db/schema";
+import { customerCommunications, customers, invoices } from "@/db/schema";
 import { ApiError, handleApiError, requireAuth } from "@/lib/auth";
 import { sanitizeText } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
@@ -126,11 +121,6 @@ export const POST = withRequestScope(async function POST(request: Request) {
     const body = createCustomerSchema.parse(await readJson(request));
 
     return await db.transaction(async (tx) => {
-      await tx
-        .select({ id: tenants.id })
-        .from(tenants)
-        .where(eq(tenants.id, ctx.tenantId))
-        .for("update");
       const [created] = await tx
         .insert(customers)
         .values({

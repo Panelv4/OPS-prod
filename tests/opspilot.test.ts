@@ -17,68 +17,9 @@ import {
   verifyPassword,
 } from "../src/lib/security";
 import { extractReceiptOrInvoiceData } from "../src/lib/ai-engine";
+import { makeClient, type TestClient } from "./http-client";
 
 const BASE_URL = process.env.TEST_BASE_URL || "http://127.0.0.1:3000";
-
-interface TestClient {
-  cookie: string;
-  csrfToken: string;
-  tenantId: number;
-  request: <T = Record<string, unknown>>(
-    path: string,
-    init?: RequestInit & { skipCsrf?: boolean },
-  ) => Promise<{ status: number; data: T; raw: Response }>;
-}
-
-function makeClient(): TestClient {
-  const client: TestClient = {
-    cookie: "",
-    csrfToken: "",
-    tenantId: 0,
-    async request<T = Record<string, unknown>>(
-      path: string,
-      init?: RequestInit & { skipCsrf?: boolean },
-    ) {
-      const headers = new Headers(init?.headers || {});
-      if (init?.body && !headers.has("Content-Type")) {
-        headers.set("Content-Type", "application/json");
-      }
-      if (client.cookie) {
-        headers.set("Cookie", client.cookie);
-      }
-      if (!init?.skipCsrf && client.csrfToken) {
-        headers.set("x-csrf-token", client.csrfToken);
-      }
-      const res = await fetch(`${BASE_URL}${path}`, { ...init, headers });
-      const setCookie = res.headers.get("set-cookie");
-      if (setCookie) {
-        const pair = setCookie.split(";")[0];
-        if (pair.startsWith("opspilot_session=")) {
-          client.cookie = pair;
-        }
-      }
-      const data = (await res.json().catch(() => ({}))) as T;
-      if (
-        data &&
-        typeof data === "object" &&
-        "csrfToken" in data &&
-        typeof (data as { csrfToken?: unknown }).csrfToken === "string"
-      ) {
-        client.csrfToken = (data as { csrfToken: string }).csrfToken;
-      }
-      if (
-        data &&
-        typeof data === "object" &&
-        "tenantId" in data &&
-        typeof (data as { tenantId?: unknown }).tenantId === "number"
-      ) {
-        client.tenantId = (data as { tenantId: number }).tenantId;
-      }
-      return { status: res.status, data, raw: res };
-    },
-  };
-  return client;
-}
 
 let passed = 0;
 let failed = 0;
@@ -965,9 +906,9 @@ async function run() {
           : isA
             ? customerBId
             : customerAId;
-        return client.request<{ customer?: { id: number } }>(
-          `/api/crm/customers?id=${id}`,
-        ).then((response) => ({ response, isA, wantsOwn, id }));
+        return client
+          .request<{ customer?: { id: number } }>(`/api/crm/customers?id=${id}`)
+          .then((response) => ({ response, isA, wantsOwn, id }));
       }),
     );
     for (const { response, isA, wantsOwn, id } of responses) {
@@ -1186,9 +1127,8 @@ async function run() {
     assert.equal((await batch(true)).data.add, 0);
     assert.deepEqual(
       new Set(
-        (
-          await tenantA.request<{ setup: string[] }>("/api/dashboard")
-        ).data.setup,
+        (await tenantA.request<{ setup: string[] }>("/api/dashboard")).data
+          .setup,
       ),
       new Set(["customer", "project", "financial", "invitation"]),
     );

@@ -288,7 +288,7 @@ export default function ProjectsPage() {
             </div>
             <div className="mt-3 flex justify-between text-xs text-slate-600 tabular dark:text-slate-400">
               <span>
-                Budget: {formatMoney(p.spentCents, currency, true)} /{" "}
+                Ledger spend: {formatMoney(p.spentCents, currency, true)} /{" "}
                 {formatMoney(p.budgetCents, currency, true)}
               </span>
               <span>Due {p.deadline}</span>

@@ -372,3 +372,74 @@ test("Due-workflow discovery exposes only tenant IDs and worker reads stay scope
       .where(eq(workflows.tenantId, tenantA));
   });
 });
+
+test("Financial idempotency receipts enforce tenant RLS, column grants and definer-only cleanup", async () => {
+  const key = `rls-receipt-${randomUUID()}`;
+  await withTenantScope({ tenantId: tenantA }, async () => {
+    await pool.query(
+      `insert into idempotency_keys
+        (tenant_id,key,operation,request_hash,created_by_user_id,expires_at)
+       values ($1,$2,'ledger.post',$3,$4,now()+interval '1200 milliseconds')`,
+      [tenantA, key, "a".repeat(64), userA],
+    );
+    // Runtime can reserve and complete, but cannot forge a completed insert,
+    // rewrite identity/expiry fields, or delete receipts directly.
+    await assert.rejects(
+      pool.query(
+        `insert into idempotency_keys
+          (tenant_id,key,operation,request_hash,response_status,expires_at)
+         values ($1,$2,'ledger.post',$3,201,now()+interval '1 day')`,
+        [tenantA, `${key}-forged`, "b".repeat(64)],
+      ),
+      (error: { code?: string; cause?: { code?: string } }) =>
+        (error.cause?.code || error.code) === "42501",
+    );
+    await assert.rejects(
+      pool.query(
+        "update idempotency_keys set request_hash=$3 where tenant_id=$1 and key=$2",
+        [tenantA, key, "c".repeat(64)],
+      ),
+      (error: { code?: string; cause?: { code?: string } }) =>
+        (error.cause?.code || error.code) === "42501",
+    );
+    await assert.rejects(
+      pool.query("delete from idempotency_keys where tenant_id=$1 and key=$2", [
+        tenantA,
+        key,
+      ]),
+      (error: { code?: string; cause?: { code?: string } }) =>
+        (error.cause?.code || error.code) === "42501",
+    );
+    await pool.query(
+      `update idempotency_keys set response_status=201,
+        response_body='{"transaction":{"id":42}}'::jsonb,completed_at=now()
+       where tenant_id=$1 and key=$2`,
+      [tenantA, key],
+    );
+  });
+  await withTenantScope({ tenantId: tenantB }, async () => {
+    assert.equal(
+      (await pool.query("select id from idempotency_keys where key=$1", [key]))
+        .rowCount,
+      0,
+    );
+  });
+  await sleep(1400);
+  const cleaned = await withTenantScope({ tenantId: tenantA }, () =>
+    pool.query<{ n: number }>(
+      "select opspilot_cleanup_expired_idempotency() as n",
+    ),
+  );
+  assert.ok(cleaned.rows[0].n >= 1);
+  await withTenantScope({ tenantId: tenantA }, async () => {
+    assert.equal(
+      (
+        await pool.query(
+          "select id from idempotency_keys where tenant_id=$1 and key=$2",
+          [tenantA, key],
+        )
+      ).rowCount,
+      0,
+    );
+  });
+});

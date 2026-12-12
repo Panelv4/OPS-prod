@@ -26,7 +26,7 @@ Start at `/demo` for the no-login walkthrough; reload to reset its sample task. 
 |---|---|
 | What works? What is simulated or needs credentials? | [Feature matrix](FEATURE_MATRIX.md), [API](docs/API.md) |
 | What did the ZIP actually contain? What changed? | [Audit](AUDIT.md), [security findings](SECURITY_AUDIT.md), [changelog](CHANGELOG.md) |
-| What do we test, and what blocks a pilot? | [Release gates](PRODUCTION_READINESS.md), [tasks](TASKS.md), [implementation order](IMPLEMENTATION_ROADMAP.md) |
+| What do we test, and what blocks a pilot? | [Release gates](PRODUCTION_READINESS.md), [current engineering backlog](ENGINEERING_BACKLOG.md), [RLS evidence](docs/EVIDENCE_P0_01_RLS_2026-12-12.md), [financial integrity evidence](docs/EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md) |
 | How would we operate and recover it? | [Architecture](PRODUCTION_ARCHITECTURE.md), [backup](BACKUP_AND_RECOVERY.md), [incident response](INCIDENT_RESPONSE.md), [cost](COST_ESTIMATE.md) |
 | Who is it for, and how should we learn? | [Market choice](MARKET_OPPORTUNITY.md), [personas](CUSTOMER_PERSONAS.md), [competition](COMPETITOR_ANALYSIS.md), [positioning](POSITIONING.md), [pricing](PRICING_RESEARCH.md) |
 | How do we get permission to test demand? | [GTM](GTM_STRATEGY.md), [outreach](OUTREACH_PLAYBOOK.md), [content](CONTENT_CALENDAR.md), [launch drafts](PRODUCT_HUNT_LAUNCH.md), [referrals](REFERRAL_STRATEGY.md) |

@@ -83,6 +83,12 @@ export const ALL_PERMISSIONS = [
 
 export type Permission = (typeof ALL_PERMISSIONS)[number];
 
+export function canViewPayroll(permissions: ReadonlySet<string>): boolean {
+  return (
+    permissions.has("hrms:payroll") || permissions.has("hrms:confidential")
+  );
+}
+
 export const DEFAULT_ROLE_PERMISSIONS: Record<WorkspaceRole, Permission[]> = {
   owner: [...ALL_PERMISSIONS],
   administrator: ALL_PERMISSIONS.filter((p) => p !== "workspace:billing"),

@@ -3,7 +3,7 @@ import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
-import { db } from "@/db";
+import { db, type Database } from "@/db";
 import {
   products,
   purchaseOrderItems,
@@ -17,6 +17,7 @@ import { calculateInvoiceTotals, formatMoney, toCents } from "@/lib/finance";
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
 import { dispatchWorkflowEvent } from "@/lib/automation";
+import { withFinancialIdempotency } from "@/lib/idempotency";
 
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
@@ -256,6 +257,8 @@ const patchPoSchema = z.object({
   action: z.enum(["approve", "receive_goods", "pay_vendor"]),
   vendorInvoiceNumber: z.string().max(80).optional(),
   amount: z.number().positive().optional(),
+  amountCents: z.number().int().positive().optional(),
+  expectedPaidCents: z.number().int().nonnegative().optional(),
 });
 
 export const PATCH = withRequestScope(async function PATCH(request: Request) {
@@ -263,8 +266,11 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
     const ctx = await requireAuth(request, "procurement:write");
     const body = patchPoSchema.parse(await readJson(request));
     const tId = ctx.tenantId;
+    if (body.action === "pay_vendor" && !ctx.permissions.has("finance:write")) {
+      throw new ApiError(403, "Finance permission required to post payout.");
+    }
 
-    return await db.transaction(async (tx) => {
+    const execute = async (tx: Database) => {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
@@ -330,7 +336,9 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           );
 
         // Increment inventory stock & write traceable stock movements
-        for (const item of items) {
+        for (const item of [...items].sort(
+          (a, b) => (a.productId || 0) - (b.productId || 0) || a.id - b.id,
+        )) {
           await tx
             .update(purchaseOrderItems)
             .set({ receivedQuantity: item.quantity })
@@ -420,12 +428,31 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
       if (po.balanceCents <= 0) {
         throw new ApiError(400, "Purchase order is already settled in full.");
       }
-      const payCents = body.amount
-        ? Math.min(po.balanceCents, toCents(body.amount))
-        : po.balanceCents;
-
+      if (
+        body.expectedPaidCents !== undefined &&
+        body.expectedPaidCents !== po.paidCents
+      ) {
+        throw new ApiError(
+          409,
+          "Purchase order settlement changed; refresh before paying.",
+        );
+      }
+      const payCents =
+        body.amountCents !== undefined
+          ? body.amountCents
+          : body.amount !== undefined
+            ? toCents(body.amount)
+            : po.balanceCents;
+      if (payCents > po.balanceCents) {
+        throw new ApiError(
+          400,
+          `Payment exceeds the outstanding purchase order balance (${po.balanceCents} cents).`,
+        );
+      }
+      // The locked PO is the sole settlement aggregate. Vendor identity is
+      // immutable here, so no counterparty lock or broader vendor grant is needed.
       const newPaid = po.paidCents + payCents;
-      const newBalance = Math.max(0, po.totalCents - newPaid);
+      const newBalance = po.totalCents - newPaid;
 
       const [updated] = await tx
         .update(purchaseOrders)
@@ -482,7 +509,18 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
       );
 
       return NextResponse.json({ purchaseOrder: updated });
-    });
+    };
+
+    if (body.action === "pay_vendor") {
+      return await withFinancialIdempotency(
+        ctx,
+        request,
+        "purchase_order.pay_vendor",
+        body,
+        execute,
+      );
+    }
+    return await db.transaction(execute);
   } catch (err) {
     return handleApiError(err);
   }

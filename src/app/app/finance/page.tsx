@@ -1,7 +1,7 @@
 "use client";
 import { useLoadEffect } from "@/components/providers/useLoadEffect";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   BarChart,
@@ -23,6 +23,7 @@ import {
   StatusPill,
 } from "@/components/ui/primitives";
 import { formatMoney } from "@/lib/finance";
+import { newClientIdempotencyKey } from "@/lib/client-idempotency";
 
 interface FinancePayload {
   currency: string;
@@ -32,6 +33,7 @@ interface FinancePayload {
     netProfitCents: number;
     receivablesCents: number;
     payablesCents: number;
+    payrollExcluded: boolean;
   };
   profitAndLoss: {
     incomeCategories: Array<{ category: string; amountCents: number }>;
@@ -88,6 +90,8 @@ export default function FinancePage() {
   const [dirFilter, setDirFilter] = useState("all");
 
   const [txModal, setTxModal] = useState(searchParams.get("new") === "expense");
+  const txKeyRef = useRef<string | null>(null);
+  const reverseKeyRef = useRef<string | null>(null);
   const [txForm, setTxForm] = useState({
     type: "expense" as "income" | "expense",
     category: "Cloud & Software",
@@ -135,8 +139,10 @@ export default function FinancePage() {
   const submitTx = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const key = (txKeyRef.current ||= newClientIdempotencyKey());
       await apiFetch("/api/finance", {
         method: "POST",
+        headers: { "Idempotency-Key": key },
         body: JSON.stringify({
           ...txForm,
           projectId: txForm.projectId ? Number(txForm.projectId) : null,
@@ -146,6 +152,7 @@ export default function FinancePage() {
             : null,
         }),
       });
+      txKeyRef.current = null;
       setTxModal(false);
       setTxForm((p) => ({
         ...p,
@@ -164,10 +171,13 @@ export default function FinancePage() {
     e.preventDefault();
     if (!reverseTarget) return;
     try {
+      const key = (reverseKeyRef.current ||= newClientIdempotencyKey());
       await apiFetch("/api/finance", {
         method: "PATCH",
+        headers: { "Idempotency-Key": key },
         body: JSON.stringify({ id: reverseTarget.id, reason: reverseReason }),
       });
+      reverseKeyRef.current = null;
       setReverseTarget(null);
       setReverseReason("");
       toast("Posted reversing journal entry");
@@ -201,6 +211,7 @@ export default function FinancePage() {
                     type: "income",
                     category: "Client Retainers",
                   }));
+                  txKeyRef.current = newClientIdempotencyKey();
                   setTxModal(true);
                 }}
                 className="op-btn-secondary text-xs"
@@ -216,6 +227,7 @@ export default function FinancePage() {
                     type: "expense",
                     category: "Cloud & Software",
                   }));
+                  txKeyRef.current = newClientIdempotencyKey();
                   setTxModal(true);
                 }}
                 className="op-btn-primary text-xs"
@@ -227,6 +239,16 @@ export default function FinancePage() {
           )
         }
       />
+
+      {summary.payrollExcluded && (
+        <div
+          className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100"
+          role="status"
+        >
+          Payroll entries are excluded from every total, category and monthly
+          report because your role does not include payroll access.
+        </div>
+      )}
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard
@@ -348,12 +370,13 @@ export default function FinancePage() {
                       {can("finance:reverse") && t.status === "posted" && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            reverseKeyRef.current = newClientIdempotencyKey();
                             setReverseTarget({
                               id: t.id,
                               entryNumber: t.entryNumber,
-                            })
-                          }
+                            });
+                          }}
                           title="Post reversing entry"
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                         >

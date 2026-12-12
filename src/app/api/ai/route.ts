@@ -3,7 +3,7 @@ import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { db } from "@/db";
+import { db, type Database } from "@/db";
 import {
   aiMessages,
   invoices,
@@ -24,6 +24,7 @@ import { checkCapacity } from "@/lib/entitlements";
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 import { formatMoney } from "@/lib/finance";
+import { withFinancialIdempotency } from "@/lib/idempotency";
 
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
@@ -146,27 +147,33 @@ export const POST = withRequestScope(async function POST(request: Request) {
         ctx.tenant.currency,
       );
 
-      let savedTransaction = null;
-      if (body.saveAsExpense) {
-        if (!ctx.permissions.has("finance:write")) {
-          throw new ApiError(
-            403,
-            "Your role requires finance:write permission to post extracted expenses.",
-          );
-        }
-        if (
-          extracted.totalCents === null ||
-          extracted.totalCents <= 0 ||
-          !z.iso.date().safeParse(extracted.date).success
-        ) {
-          throw new ApiError(
-            400,
-            "Review and supply a valid date and a positive total before posting.",
-          );
-        }
-        const amount = extracted.totalCents;
-        savedTransaction = await db.transaction(async (store) => {
-          const [tx] = await store
+      if (!body.saveAsExpense) {
+        return NextResponse.json({ extracted, savedTransaction: null });
+      }
+      if (!ctx.permissions.has("finance:write")) {
+        throw new ApiError(
+          403,
+          "Your role requires finance:write permission to post extracted expenses.",
+        );
+      }
+      if (
+        extracted.totalCents === null ||
+        extracted.totalCents <= 0 ||
+        !z.iso.date().safeParse(extracted.date).success
+      ) {
+        throw new ApiError(
+          400,
+          "Review and supply a valid date and a positive total before posting.",
+        );
+      }
+      const amount = extracted.totalCents;
+      return await withFinancialIdempotency(
+        ctx,
+        request,
+        "ai.receipt_expense",
+        body,
+        async (store: Database) => {
+          const [savedTransaction] = await store
             .insert(transactions)
             .values({
               tenantId: ctx.tenantId,
@@ -192,17 +199,15 @@ export const POST = withRequestScope(async function POST(request: Request) {
               action: "ai.receipt_posted",
               module: "finance",
               entityType: "transaction",
-              entityId: tx.id,
-              summary: "",
+              entityId: savedTransaction.id,
+              summary: `Posted extracted receipt ${savedTransaction.entryNumber} for ${formatMoney(amount, ctx.tenant.currency)}`,
               ipAddress: ctx.ipAddress,
             },
             store,
           );
-          return tx;
-        });
-      }
-
-      return NextResponse.json({ extracted, savedTransaction });
+          return NextResponse.json({ extracted, savedTransaction });
+        },
+      );
     }
 
     // confirm_action — Human-in-the-loop gate for sensitive AI operations

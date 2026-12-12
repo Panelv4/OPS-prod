@@ -1,6 +1,6 @@
 import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   attendanceRecords,
@@ -16,7 +16,7 @@ import {
   transactions,
 } from "@/db/schema";
 import { handleApiError, requireAuth } from "@/lib/auth";
-import { DEFAULT_DASHBOARD_WIDGETS } from "@/lib/permissions";
+import { DEFAULT_DASHBOARD_WIDGETS, canViewPayroll } from "@/lib/permissions";
 
 const STAGE_ORDER = [
   "new",
@@ -75,6 +75,9 @@ export const GET = withRequestScope(async function GET(request: Request) {
               and(
                 eq(transactions.tenantId, tId),
                 eq(transactions.status, "posted"),
+                canViewPayroll(ctx.permissions)
+                  ? undefined
+                  : ne(transactions.type, "payroll"),
               ),
             )
         : [],
@@ -288,6 +291,8 @@ export const GET = withRequestScope(async function GET(request: Request) {
     return NextResponse.json({
       setup: setup.map((r) => r.step),
       currency: ctx.tenant.currency,
+      payrollExcluded:
+        ctx.permissions.has("finance:view") && !canViewPayroll(ctx.permissions),
       kpis: {
         revenueCents,
         monthRevenueCents: currentBucket.revenue,

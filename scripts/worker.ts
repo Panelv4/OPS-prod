@@ -32,6 +32,7 @@ async function main() {
         await db.execute(
           sql`delete from mail_jobs where finished_at < now() - interval '30 days'`,
         );
+        await db.execute(sql`select opspilot_cleanup_expired_idempotency()`);
         nextCleanup = Date.now() + 60000;
       }
       const today = new Date().toISOString().slice(0, 10);
