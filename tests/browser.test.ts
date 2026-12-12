@@ -26,6 +26,16 @@ async function main() {
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.name));
+    page.on("console", (message) => {
+      // React error boundaries report caught render exceptions through console,
+      // not pageerror. Fail those too, while ignoring ordinary network noise.
+      if (
+        message.type() === "error" &&
+        /^(?:TypeError|ReferenceError|SyntaxError):/.test(message.text())
+      ) {
+        errors.push(message.text().split("\n")[0].slice(0, 300));
+      }
+    });
     page.setDefaultTimeout(7000);
     await page.goto(`${base}/demo`);
     await page.getByRole("button", { name: "2. Project delivery" }).click();

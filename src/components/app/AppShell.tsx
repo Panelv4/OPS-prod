@@ -195,7 +195,7 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
   // Print views bypass full shell chrome
   const isPrintRoute =
     pathname?.includes("/print") || pathname?.startsWith("/app/hrms/payslip/");
-  const isClosing = session?.tenant.lifecycleStatus === "closing";
+  const isClosing = session?.tenant?.lifecycleStatus === "closing";
 
   useEffect(() => {
     if (isClosing && pathname !== "/app/settings") {
