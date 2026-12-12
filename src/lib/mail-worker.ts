@@ -3,6 +3,7 @@ import { and, eq, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { mailJobs } from "@/db/schema";
 import { decryptSecret } from "./security";
+import { logServiceError } from "./observability";
 
 const subjects: Record<string, string> = {
   verification: "Verify your work email",
@@ -95,7 +96,7 @@ export async function deliverMail(
           attempts,
         })
         .where(eq(mailJobs.id, job.id));
-    } catch {
+    } catch (error) {
       const terminal = attempts >= 5 || job.expiresAt <= new Date();
       await tx
         .update(mailJobs)
@@ -110,6 +111,18 @@ export async function deliverMail(
           runAfter: sql`now() + ${Math.min(1800, 30 * 2 ** attempts)} * interval '1 second'`,
         })
         .where(eq(mailJobs.id, job.id));
+      logServiceError(
+        terminal
+          ? "mail.delivery.dead_letter"
+          : "mail.delivery.retry_scheduled",
+        error,
+        {
+          queue: "mail",
+          kind: subjects[job.kind] ? job.kind : "unknown",
+          attempts,
+          terminal,
+        },
+      );
     }
     return true;
   });

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { withRequestTelemetry } from "@/lib/observability";
 
 export interface TenantScope {
   tenantId: number | null;
@@ -44,7 +45,13 @@ export function withTenantScopeBoundary<Args extends unknown[], Result>(
 }
 
 /** Uniform Next.js route-entry boundary. */
-export const withRequestScope = withTenantScopeBoundary;
+export function withRequestScope<T extends unknown[], R extends Response>(
+  fn: (request: Request, ...args: T) => Promise<R> | R,
+) {
+  const scoped = withTenantScopeBoundary(fn);
+  return (request: Request, ...args: T): Promise<R> =>
+    withRequestTelemetry(request, () => scoped(request, ...args)) as Promise<R>;
+}
 
 /** Server-side authentication/seeding only; never pass unverified client IDs. */
 export function bindTenantScope(

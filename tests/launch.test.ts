@@ -239,6 +239,7 @@ tenantTest("Worker restart: failed step survives two one-shot worker processes a
         .where(eq(workflowExecutions.id, job.id))
     )[0];
   assert.equal((await get()).status, "scheduled");
+  assert.equal((await get()).completedAt, null);
   assert.equal((await get()).nextStep, 0);
   await db
     .update(workflowExecutions)
@@ -247,6 +248,7 @@ tenantTest("Worker restart: failed step survives two one-shot worker processes a
   once();
   assert.equal((await get()).status, "failed");
   assert.equal((await get()).attemptCount, 2);
+  assert.ok((await get()).completedAt instanceof Date);
 });
 
 tenantTest("Mail worker: real loopback SMTP, scrubbed delivery log, retry and terminal failure", async () => {

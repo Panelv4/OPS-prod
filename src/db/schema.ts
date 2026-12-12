@@ -1299,6 +1299,7 @@ export const workflowExecutions = pgTable(
     }),
     index("workflow_exec_tenant_idx").on(t.tenantId),
     index("workflow_exec_due_idx").on(t.status, t.runAfter),
+    index("workflow_exec_completed_idx").on(t.status, t.completedAt),
     uniqueIndex("workflow_event_once_idx").on(t.workflowId, t.eventKey),
   ],
 ).enableRLS();
@@ -1456,16 +1457,64 @@ export const mailJobs = pgTable(
   },
   (t) => [
     index("mail_due_idx").on(t.status, t.runAfter),
+    index("mail_finished_idx").on(t.status, t.finishedAt),
     index("mail_recipient_idx").on(t.recipientHash, t.status),
     index("mail_tenant_idx").on(t.tenantId, t.status),
   ],
 );
 
-export const gatewayEvents = pgTable("gateway_events", {
-  eventId: text("event_id").primaryKey(),
-  kind: text("kind").notNull(),
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-});
+export const gatewayEvents = pgTable(
+  "gateway_events",
+  {
+    eventId: text("event_id").primaryKey(),
+    kind: text("kind").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("gateway_events_created_idx").on(t.createdAt)],
+);
+
+// Non-tenant control plane: opaque replica IDs and aggregate liveness only.
+export const workerHeartbeats = pgTable(
+  "worker_heartbeats",
+  {
+    workerId: text("worker_id").primaryKey(),
+    service: text("service").notNull().default("worker"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    heartbeatAt: timestamp("heartbeat_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    state: text("state").notNull().default("starting"),
+    iterationStartedAt: timestamp("iteration_started_at", {
+      withTimezone: true,
+    }),
+    lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+    lastFailureAt: timestamp("last_failure_at", { withTimezone: true }),
+    lastFailureCode: text("last_failure_code"),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    iterations: integer("iterations").notNull().default(0),
+    pollIntervalMs: integer("poll_interval_ms").notNull(),
+    shuttingDown: boolean("shutting_down").notNull().default(false),
+  },
+  (t) => [
+    index("worker_heartbeat_idx").on(t.heartbeatAt),
+    check(
+      "worker_heartbeat_counters_chk",
+      sql`${t.consecutiveFailures} >= 0 and ${t.iterations} >= 0 and ${t.pollIntervalMs} between 100 and 300000`,
+    ),
+    check(
+      "worker_heartbeat_state_chk",
+      sql`${t.state} in ('starting', 'running', 'idle', 'stopping')`,
+    ),
+    check(
+      "worker_heartbeat_identity_chk",
+      sql`${t.service} = 'worker' and ${t.workerId} ~ '^[0-9a-f]{16,64}$'`,
+    ),
+    check(
+      "worker_heartbeat_failure_class_chk",
+      sql`${t.lastFailureCode} is null or ${t.lastFailureCode} in ('Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError', 'AbortError', 'TimeoutError', 'ApiError', 'ZodError') or ${t.lastFailureCode} ~ '^PostgreSQL:[0-9A-Z]{5}$'`,
+    ),
+  ],
+);
 export const subscriptionInvoices = pgTable(
   "subscription_invoices",
   {

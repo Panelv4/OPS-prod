@@ -36,7 +36,10 @@ GRANT UPDATE ON
   users, workflow_executions, workflows, workspace_activity, workspace_invitations, workspace_members
 TO opspilot_runtime;
 GRANT DELETE ON customers, documents, leads, mail_jobs, notification_reads, rate_windows, sessions, tasks, workflows TO opspilot_runtime;
+GRANT SELECT, INSERT, UPDATE ON worker_heartbeats TO opspilot_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_operational_queue_snapshot() TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_prune_worker_heartbeats() TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_due_workflow_tenants() TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_claim_invitation(text, text) TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_cleanup_expired_idempotency() TO opspilot_runtime;

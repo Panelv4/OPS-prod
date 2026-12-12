@@ -6,6 +6,7 @@ import { NextResponse } from "next/server";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import { ApiError } from "./http";
 import { ZodError } from "zod";
+import { captureRequestError, currentRequestId } from "./observability";
 export { ApiError } from "./http";
 import { db, type Database } from "@/db";
 import {
@@ -386,16 +387,19 @@ export async function requireAuth(
 }
 
 export function handleApiError(error: unknown): NextResponse {
+  captureRequestError(error);
+  const requestId = currentRequestId();
+  const errorPayload = (message: string) =>
+    requestId ? { error: message, requestId } : { error: message };
   if (error instanceof ApiError) {
-    return NextResponse.json(
-      { error: error.message },
-      { status: error.status },
-    );
+    return NextResponse.json(errorPayload(error.message), {
+      status: error.status,
+    });
   }
   if (error instanceof ZodError) {
     const first = error.issues[0];
     return NextResponse.json(
-      { error: `${first.path.join(".") || "Request"}: ${first.message}` },
+      errorPayload(`${first.path.join(".") || "Request"}: ${first.message}`),
       { status: 400 },
     );
   }
@@ -403,17 +407,16 @@ export function handleApiError(error: unknown): NextResponse {
   const e = error as { code?: string; cause?: { code?: string } } | null;
   const code = e?.cause?.code || e?.code;
   if (code === "23505")
-    return NextResponse.json(
-      { error: "Record already exists." },
-      { status: 409 },
-    );
+    return NextResponse.json(errorPayload("Record already exists."), {
+      status: 409,
+    });
   if (code === "23503")
     return NextResponse.json(
-      { error: "Related record unavailable in this workspace." },
+      errorPayload("Related record unavailable in this workspace."),
       { status: 400 },
     );
   return NextResponse.json(
-    { error: "An unexpected server error occurred." },
+    errorPayload("An unexpected server error occurred."),
     { status: 500 },
   );
 }

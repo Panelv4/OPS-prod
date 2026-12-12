@@ -18,7 +18,8 @@ export COMPOSE_PROJECT_NAME="$project" OPSPILOT_DB_NAME=opspilot_packaging_test 
 export LOCAL_APP_PORT=0 LOCAL_MAIL_PORT=0
 POSTGRES_PASSWORD=$(openssl rand -hex 32); OPSPILOT_MIGRATOR_PASSWORD=$(openssl rand -hex 32)
 OPSPILOT_RUNTIME_PASSWORD=$(openssl rand -hex 32); OPSPILOT_SECRET_KEY=$(openssl rand -hex 32); REHEARSAL_KEY=$(openssl rand -hex 24)
-export POSTGRES_PASSWORD OPSPILOT_MIGRATOR_PASSWORD OPSPILOT_RUNTIME_PASSWORD OPSPILOT_SECRET_KEY REHEARSAL_KEY
+OPSPILOT_HEALTH_TOKEN=$(openssl rand -hex 32)
+export POSTGRES_PASSWORD OPSPILOT_MIGRATOR_PASSWORD OPSPILOT_RUNTIME_PASSWORD OPSPILOT_SECRET_KEY OPSPILOT_HEALTH_TOKEN REHEARSAL_KEY
 stack=(docker compose -p "$project" --env-file /dev/null -f docker-compose.yml)
 "${stack[@]}" config --quiet
 cleanup() {
@@ -39,6 +40,9 @@ trap 'exit 143' TERM
 address=$("${stack[@]}" port app 3000)
 [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]
 curl --noproxy '*' --max-time 5 -fsS "http://$address/api/health" >/dev/null
+[[ $(curl --noproxy '*' --max-time 5 -sS -o /dev/null -w '%{http_code}' "http://$address/api/health/operations") == 401 ]]
+health_json=$(curl --noproxy '*' --max-time 5 -fsS -H "Authorization: Bearer $OPSPILOT_HEALTH_TOKEN" "http://$address/api/health/operations")
+HEALTH_JSON="$health_json" node -e 'const h=JSON.parse(process.env.HEALTH_JSON); if (!h.ok || h.checks.worker.status!=="healthy" || h.http.requests<1) process.exit(1)'
 for service in app worker; do
   uid=$("${stack[@]}" exec -T "$service" id -u)
   [[ $uid =~ ^[1-9][0-9]*$ ]] || { echo "Expected non-root $service" >&2; exit 1; }
