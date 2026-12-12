@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { after, before, test } from "node:test";
 import { and, eq, sql } from "drizzle-orm";
@@ -296,6 +297,31 @@ async function assertNoIdleTransactions() {
   assert.equal(Number(result.rows[0].count), 0);
 }
 
+function migratorDsn() {
+  const direct = process.env.MIGRATOR_DATABASE_URL?.trim();
+  const file = process.env.OPSPILOT_TEST_MIGRATOR_DSN_FILE?.trim();
+  const dsn = direct || (file ? readFileSync(file, "utf8").trim() : "");
+  assert.ok(
+    dsn,
+    "Set MIGRATOR_DATABASE_URL or OPSPILOT_TEST_MIGRATOR_DSN_FILE for the purge boundary rehearsal.",
+  );
+  const runtime = new URL(process.env.DATABASE_URL || "about:blank");
+  const migrator = new URL(dsn);
+  for (const url of [runtime, migrator]) {
+    assert.ok(
+      ["127.0.0.1", "localhost"].includes(url.hostname) &&
+        url.pathname.endsWith("_test"),
+      "Privacy migration fixtures must use the same loopback *_test database.",
+    );
+  }
+  assert.equal(migrator.hostname, runtime.hostname);
+  assert.equal(migrator.port || "5432", runtime.port || "5432");
+  assert.equal(migrator.pathname, runtime.pathname);
+  assert.equal(migrator.username, "opspilot_migrator");
+  assert.notEqual(migrator.username, runtime.username);
+  return dsn;
+}
+
 before(() => {
   assertPrivateFixture();
   assert.equal(
@@ -303,10 +329,7 @@ before(() => {
     "1",
     "Set TRUST_PROXY=1 for isolated fixture IP rate limits.",
   );
-  assert.ok(
-    process.env.MIGRATOR_DATABASE_URL,
-    "MIGRATOR_DATABASE_URL is required for purge boundary rehearsal.",
-  );
+  migratorDsn();
 });
 
 after(async () => {
@@ -1392,9 +1415,7 @@ test("Workspace closure: owner lockdown, worker/mail suppression, export and rev
     "sent",
   );
 
-  const migrator = new Client({
-    connectionString: process.env.MIGRATOR_DATABASE_URL,
-  });
+  const migrator = new Client({ connectionString: migratorDsn() });
   await migrator.connect();
   try {
     await migrator.query(
@@ -1402,7 +1423,11 @@ test("Workspace closure: owner lockdown, worker/mail suppression, export and rev
     );
     await exec("npx", ["tsx", "scripts/worker.ts", "--once"], {
       cwd: process.cwd(),
-      env: { ...process.env, NODE_ENV: "test" },
+      env: {
+        ...process.env,
+        MIGRATOR_DATABASE_URL: undefined,
+        NODE_ENV: "test",
+      },
     });
     const sweep = await migrator.query(
       "select last_sweep_date from tenants where id=$1",
@@ -1916,9 +1941,7 @@ test("Workspace purge: runtime denial, grace/legal-hold/confirmation guards, imm
         (error as { code?: string }).code) === "42501",
   );
 
-  const migrator = new Client({
-    connectionString: process.env.MIGRATOR_DATABASE_URL,
-  });
+  const migrator = new Client({ connectionString: migratorDsn() });
   await migrator.connect();
   try {
     await assert.rejects(
@@ -1974,7 +1997,10 @@ test("Workspace purge: runtime denial, grace/legal-hold/confirmation guards, imm
         `--confirm=${confirmation}`,
         `--approval-ref=${approval}`,
       ],
-      { cwd: process.cwd(), env: process.env },
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, MIGRATOR_DATABASE_URL: migratorDsn() },
+      },
     );
     const receipt = JSON.parse(stdout.trim());
     assert.equal(receipt.ok, true);
