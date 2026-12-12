@@ -3,7 +3,7 @@ import { checkRateLimit } from "./rate-limit";
 import { effectivePlan } from "./plans";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { ApiError } from "./http";
 import { ZodError } from "zod";
 export { ApiError } from "./http";
@@ -71,37 +71,107 @@ function parseSessionTokenFromRequest(request: Request): string | null {
   return null;
 }
 
-export async function createSession(
-  params: {
-    userId: number;
-    tenantId: number;
-    request: Request;
-  },
-  store: Database = db,
+interface CreateSessionParams {
+  userId: number;
+  tenantId: number;
+  request: Request;
+  allowClosingTenant?: boolean;
+}
+
+async function issueSession(
+  params: CreateSessionParams,
+  store: Database,
 ): Promise<{ rawToken: string; csrfToken: string; expiresAt: Date }> {
-  const rawToken = generateSecureToken(32);
-  const tokenHash = sha256(rawToken);
-  const csrfToken = generateSecureToken(24);
-  const expiresAt = new Date(
-    Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
+  // Callers hold these locks through session insertion and any prior session
+  // revocation. Account/workspace closure takes explicit UPDATE locks; member
+  // suspension also UPDATE-locks the membership before deleting its sessions.
+  const [eligible] = await store
+    .select({ userId: users.id })
+    .from(users)
+    .innerJoin(tenants, eq(tenants.id, params.tenantId))
+    .where(
+      and(
+        eq(users.id, params.userId),
+        eq(users.accountStatus, "active"),
+        params.allowClosingTenant
+          ? inArray(tenants.lifecycleStatus, ["active", "closing"])
+          : eq(tenants.lifecycleStatus, "active"),
+      ),
+    )
+    .for("key share");
+  if (!eligible) throw new ApiError(401, "Authentication is no longer active.");
+
+  const membershipPredicate = and(
+    eq(workspaceMembers.tenantId, params.tenantId),
+    eq(workspaceMembers.userId, params.userId),
+    eq(workspaceMembers.status, "active"),
   );
+  // First prove self-membership under the caller's original (often user-only)
+  // RLS scope. This also prevents an unscoped caller from minting a session by
+  // supplying arbitrary IDs to this server-side helper.
+  const [candidate] = await store
+    .select({ id: workspaceMembers.id })
+    .from(workspaceMembers)
+    .where(membershipPredicate)
+    .limit(1);
+  if (!candidate)
+    throw new ApiError(401, "Workspace membership is no longer active.");
 
-  await store.insert(sessions).values({
-    userId: params.userId,
-    activeTenantId: params.tenantId,
-    tokenHash,
-    csrfToken,
-    ipAddress: getClientIp(params.request),
-    userAgent: (params.request.headers.get("user-agent") || "").slice(0, 250),
-    expiresAt,
-  });
+  return withTenantScope(
+    { tenantId: params.tenantId, userId: params.userId },
+    async () => {
+      // PostgreSQL row-locking reads also enforce the FOR ALL tenant policy as
+      // a one-time filter, so lock only after entering the verified tenant
+      // scope. SHARE conflicts with ordinary status/role UPDATEs (unlike KEY
+      // SHARE): concurrent suspension either deletes this session after commit
+      // or makes this locked re-evaluation return no active row.
+      const [membership] = await store
+        .select({ id: workspaceMembers.id })
+        .from(workspaceMembers)
+        .where(membershipPredicate)
+        .limit(1)
+        .for("share");
+      if (!membership)
+        throw new ApiError(401, "Workspace membership is no longer active.");
 
-  await store
-    .update(users)
-    .set({ lastLoginAt: new Date() })
-    .where(eq(users.id, params.userId));
+      const rawToken = generateSecureToken(32);
+      const tokenHash = sha256(rawToken);
+      const csrfToken = generateSecureToken(24);
+      const expiresAt = new Date(
+        Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
+      );
 
-  return { rawToken, csrfToken, expiresAt };
+      await store.insert(sessions).values({
+        userId: params.userId,
+        activeTenantId: params.tenantId,
+        tokenHash,
+        csrfToken,
+        ipAddress: getClientIp(params.request),
+        userAgent: (params.request.headers.get("user-agent") || "").slice(
+          0,
+          250,
+        ),
+        expiresAt,
+      });
+
+      await store
+        .update(users)
+        .set({ lastLoginAt: new Date() })
+        .where(eq(users.id, params.userId));
+
+      return { rawToken, csrfToken, expiresAt };
+    },
+  );
+}
+
+export async function createSession(
+  params: CreateSessionParams,
+  store?: Database,
+): Promise<{ rawToken: string; csrfToken: string; expiresAt: Date }> {
+  // Existing lifecycle callers pass their surrounding transaction. Keep the
+  // default safe as well: row locks are useless if released before insertion.
+  if (store) return issueSession(params, store);
+  return db.transaction((tx) => issueSession(params, tx));
 }
 
 export function attachSessionCookie(
@@ -169,7 +239,12 @@ export async function getAuthContext(
     .from(users)
     .where(eq(users.id, sessionRow.userId))
     .limit(1);
-  if (!userRow || isReservedDemoEmail(userRow.email)) return null;
+  if (
+    !userRow ||
+    userRow.accountStatus !== "active" ||
+    isReservedDemoEmail(userRow.email)
+  )
+    return null;
 
   // The opaque session authenticates the user before tenant membership is
   // checked. User-only binding permits self membership reads, never writes.
@@ -193,7 +268,6 @@ export async function getAuthContext(
     .where(eq(tenants.id, sessionRow.activeTenantId))
     .limit(1);
   if (!tenantRow) return null;
-
   const permissions = resolveUserPermissions({
     role: memberRow.role,
     tenantRolePermissions: tenantRow.rolePermissions,
@@ -242,11 +316,40 @@ export async function requireAuth(
     throw new ApiError(403, "Invalid or missing CSRF verification token.");
   }
 
+  if (ctx.tenant.lifecycleStatus === "closing") {
+    const pathname = new URL(request.url).pathname;
+    const method = request.method.toUpperCase();
+    const accountSelfService =
+      (method === "GET" && pathname === "/api/auth/me") ||
+      (method === "POST" &&
+        ["/api/auth/logout", "/api/auth/export", "/api/auth/delete"].includes(
+          pathname,
+        ));
+    // /api/workspace PATCH applies a second, action-level lifecycle guard:
+    // non-owners may only transition to another active workspace, never mutate
+    // the closing tenant. Keeping body parsing in that route avoids authorizing
+    // broad endpoints from untrusted request JSON here.
+    const workspaceTransition =
+      method === "PATCH" && pathname === "/api/workspace";
+    const ownerWorkspaceControl =
+      ctx.role === "owner" &&
+      ((method === "GET" && pathname === "/api/workspace") ||
+        (method === "POST" && pathname === "/api/workspace/export"));
+    if (!accountSelfService && !workspaceTransition && !ownerWorkspaceControl)
+      throw new ApiError(
+        423,
+        "This workspace is closing. Account export/deletion remains available; only the owner may export workspace data or cancel closure.",
+      );
+  }
+
   if (
     !ctx.user.emailVerified &&
-    !["/api/auth/me", "/api/auth/logout"].includes(
-      new URL(request.url).pathname,
-    )
+    ![
+      "/api/auth/me",
+      "/api/auth/logout",
+      "/api/auth/export",
+      "/api/auth/delete",
+    ].includes(new URL(request.url).pathname)
   )
     throw new ApiError(
       403,

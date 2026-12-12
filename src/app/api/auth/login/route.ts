@@ -2,7 +2,7 @@ import { withRequestScope } from "@/db/tenant-context";
 import { isReservedDemoEmail } from "@/lib/demo";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { tenants, users, workspaceMembers } from "@/db/schema";
 import { getClientIp, verifyPassword } from "@/lib/security";
@@ -42,7 +42,12 @@ export const POST = withRequestScope(async function POST(request: Request) {
       .where(eq(users.email, email))
       .limit(1);
     const valid = await verifyPassword(password, user?.passwordHash || dummy);
-    if (!valid || !user || isReservedDemoEmail(email))
+    if (
+      !valid ||
+      !user ||
+      user.accountStatus !== "active" ||
+      isReservedDemoEmail(email)
+    )
       throw new ApiError(401, "Invalid email or password.");
     bindTenantScope(null, user.id);
     const [primary] = await db
@@ -57,19 +62,30 @@ export const POST = withRequestScope(async function POST(request: Request) {
         and(
           eq(workspaceMembers.userId, user.id),
           eq(workspaceMembers.status, "active"),
+          inArray(tenants.lifecycleStatus, ["active", "closing"]),
         ),
       )
-      .orderBy(workspaceMembers.id)
+      .orderBy(
+        sql`case when ${tenants.lifecycleStatus} = 'active' then 0 else 1 end`,
+        workspaceMembers.id,
+      )
       .limit(1);
     if (!primary) throw new ApiError(401, "Invalid email or password.");
     const session = await db.transaction(async (tx) => {
       // Serialize with password reset. A concurrent reset cannot leave a session authenticated with the old hash.
       const [current] = await tx
-        .select({ hash: users.passwordHash })
+        .select({
+          hash: users.passwordHash,
+          accountStatus: users.accountStatus,
+        })
         .from(users)
         .where(eq(users.id, user.id))
         .for("update");
-      if (current.hash !== user.passwordHash)
+      if (
+        !current ||
+        current.accountStatus !== "active" ||
+        current.hash !== user.passwordHash
+      )
         throw new ApiError(401, "Invalid email or password.");
       await withTenantScope(
         { tenantId: primary.tenantId, userId: user.id },
@@ -89,7 +105,12 @@ export const POST = withRequestScope(async function POST(request: Request) {
           ),
       );
       return createSession(
-        { userId: user.id, tenantId: primary.tenantId, request },
+        {
+          userId: user.id,
+          tenantId: primary.tenantId,
+          request,
+          allowClosingTenant: true,
+        },
         tx,
       );
     });

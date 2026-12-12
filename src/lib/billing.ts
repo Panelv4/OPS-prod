@@ -318,7 +318,7 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
           description: `Test subscription: ${plan.name} (${status})`,
         });
         const owners = await tx
-          .select({ email: users.email })
+          .select({ id: users.id, email: users.email })
           .from(workspaceMembers)
           .innerJoin(users, eq(users.id, workspaceMembers.userId))
           .where(
@@ -336,6 +336,7 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
             owner.email,
             "Your test subscription status changed. Sign in and review Billing.",
             new Date(Date.now() + 86400_000),
+            { userId: owner.id, tenantId: tenant.id },
           );
       }
     });

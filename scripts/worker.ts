@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { setTimeout as wait } from "node:timers/promises";
-import { eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
 import { tenants } from "../src/db/schema";
 import { advanceWorkflow, runScheduledSweep } from "../src/lib/automation";
@@ -41,7 +41,13 @@ async function main() {
           .select({ id: tenants.id })
           .from(tenants)
           .where(
-            or(isNull(tenants.lastSweepDate), lt(tenants.lastSweepDate, today)),
+            and(
+              eq(tenants.lifecycleStatus, "active"),
+              or(
+                isNull(tenants.lastSweepDate),
+                lt(tenants.lastSweepDate, today),
+              ),
+            ),
           )
           .orderBy(tenants.id)
           .limit(1)

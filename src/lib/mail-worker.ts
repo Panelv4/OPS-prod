@@ -59,6 +59,24 @@ export async function deliverMail(
       const { to, text } = JSON.parse(decryptSecret(job.payload || "") || "{}");
       if (typeof to !== "string" || typeof text !== "string")
         throw new Error("unavailable");
+      const allowed = await tx.execute<{ allowed: boolean }>(
+        sql`select public.opspilot_mail_delivery_allowed(${job.kind}, ${to}, ${job.userId}, ${job.tenantId}) as allowed`,
+      );
+      if (!allowed.rows[0]?.allowed) {
+        await tx
+          .update(mailJobs)
+          .set({
+            status: "cancelled",
+            payload: null,
+            recipientHash: null,
+            userId: null,
+            tenantId: null,
+            finishedAt: new Date(),
+            attempts,
+          })
+          .where(eq(mailJobs.id, job.id));
+        return true;
+      }
       await send({
         to,
         text,
@@ -70,6 +88,9 @@ export async function deliverMail(
         .set({
           status: "sent",
           payload: null,
+          recipientHash: null,
+          userId: null,
+          tenantId: null,
           finishedAt: new Date(),
           attempts,
         })
@@ -82,6 +103,9 @@ export async function deliverMail(
           status: terminal ? "failed" : "queued",
           attempts,
           payload: terminal ? null : job.payload,
+          recipientHash: terminal ? null : job.recipientHash,
+          userId: terminal ? null : job.userId,
+          tenantId: terminal ? null : job.tenantId,
           finishedAt: terminal ? new Date() : null,
           runAfter: sql`now() + ${Math.min(1800, 30 * 2 ** attempts)} * interval '1 second'`,
         })

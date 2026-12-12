@@ -55,6 +55,7 @@ export const GET = withRequestScope(async function GET(request: Request) {
         slug: tenants.slug,
         plan: tenants.plan,
         role: workspaceMembers.role,
+        lifecycleStatus: tenants.lifecycleStatus,
       })
       .from(workspaceMembers)
       .innerJoin(tenants, eq(workspaceMembers.tenantId, tenants.id))
@@ -65,10 +66,13 @@ export const GET = withRequestScope(async function GET(request: Request) {
         ),
       );
 
-    const unreadRows = await db
-      .select({ value: count() })
-      .from(notifications)
-      .where(and(notificationAudience(ctx), unreadBy(ctx.user.id)));
+    const unreadRows =
+      ctx.tenant.lifecycleStatus === "closing"
+        ? [{ value: 0 }]
+        : await db
+            .select({ value: count() })
+            .from(notifications)
+            .where(and(notificationAudience(ctx), unreadBy(ctx.user.id)));
 
     return NextResponse.json({
       authenticated: true,
@@ -88,6 +92,9 @@ export const GET = withRequestScope(async function GET(request: Request) {
         taxId: ctx.tenant.taxId,
         address: ctx.tenant.address,
         website: ctx.tenant.website,
+        lifecycleStatus: ctx.tenant.lifecycleStatus,
+        closureRequestedAt: ctx.tenant.closureRequestedAt,
+        purgeAfter: ctx.tenant.purgeAfter,
         plan: ctx.tenant.plan,
         billingStatus: ctx.tenant.billingStatus,
         aiProvider: ctx.tenant.aiProvider,
@@ -138,7 +145,7 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
         .where(eq(users.id, ctx.user.id))
         .limit(1)
         .for("update");
-      if (!fullUser) {
+      if (!fullUser || fullUser.accountStatus !== "active") {
         return NextResponse.json({ error: "User not found." }, { status: 404 });
       }
 
@@ -160,7 +167,7 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
             429,
             "Please wait before requesting another code.",
           );
-        await queueVerification(fullUser, tx);
+        await queueVerification(fullUser, tx, ctx.tenantId);
         return NextResponse.json({ ok: true });
       }
       if (body.verificationToken) {

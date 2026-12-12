@@ -1,31 +1,31 @@
 import { db, type Database } from "@/db";
 import { mailJobs } from "@/db/schema";
-import { encryptSecret } from "./security";
+import { encryptSecret, sha256 } from "./security";
 
 export type MailKind =
-  | "verification"
-  | "recovery"
-  | "invitation"
-  | "notification"
-  | "billing";
+  "verification" | "recovery" | "invitation" | "notification" | "billing";
 export async function enqueueMail(
   store: Database,
   kind: MailKind,
   to: string,
   text: string,
   expiresAt: Date,
+  routing: { userId?: number | null; tenantId?: number | null } = {},
 ) {
-  await store
-    .insert(mailJobs)
-    .values({
-      kind,
-      payload: encryptSecret(JSON.stringify({ to, text })),
-      expiresAt,
-    });
+  const normalized = to.trim().toLowerCase();
+  await store.insert(mailJobs).values({
+    kind,
+    payload: encryptSecret(JSON.stringify({ to: normalized, text })),
+    recipientHash: sha256(normalized),
+    userId: routing.userId ?? null,
+    tenantId: routing.tenantId ?? null,
+    expiresAt,
+  });
 }
 export async function queueVerification(
   user: { id: number; email: string },
   store: Database = db,
+  tenantId: number | null = null,
 ) {
   const { users } = await import("@/db/schema");
   const { generateSecureToken, sha256 } = await import("./security");
@@ -45,5 +45,6 @@ export async function queueVerification(
     user.email,
     `Enter this code on the workspace verification screen within 24 hours:\n${token}`,
     expires,
+    { userId: user.id, tenantId },
   );
 }

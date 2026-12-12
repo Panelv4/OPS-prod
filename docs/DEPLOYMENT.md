@@ -2,7 +2,7 @@
 
 Do not deploy the historical ZIP or use its auto-bootstrap instructions. See [local setup](../ENVIRONMENT_SETUP.md), [proposed architecture](../PRODUCTION_ARCHITECTURE.md), [release gates](../PRODUCTION_READINESS.md), [staged runbook](../DEPLOYMENT_RUNBOOK.md) and [restore drill](../BACKUP_AND_RECOVERY.md). No production deployment has been performed or authorized.
 
-**RLS upgrade requirement (0007–0009):** run `npm run db:migrate -- --grant-runtime` as `opspilot_migrator` before starting web/worker, keep runtime `NOBYPASSRLS`, and connect directly or through a **session** pooler. Transaction/statement pooling is not supported by the session-GUC binding; see [RLS evidence and deployment constraints](EVIDENCE_P0_01_RLS_2026-12-12.md) and [financial integrity evidence](EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md).
+**RLS/privacy upgrade requirement (0007–0011):** run `npm run db:migrate -- --grant-runtime` as `opspilot_migrator` before starting web/worker, keep runtime `NOBYPASSRLS`, and connect directly or through a **session** pooler. Transaction/statement pooling is not supported by the session-GUC binding; see [RLS evidence and deployment constraints](EVIDENCE_P0_01_RLS_2026-12-12.md), [financial integrity evidence](EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md) and [P0-07 privacy lifecycle evidence](EVIDENCE_P0_07_PRIVACY_LIFECYCLE_2026-12-12.md).
 
 ## Mandatory preflight for `0009_financial_integrity`
 
@@ -63,10 +63,46 @@ ORDER BY tenant_id, project_id;
 
 If a nonzero difference is legitimate historical cost, have the finance owner reconcile it to existing posted project debits (or an explicitly approved, correctly dated accounting adjustment) before cutover. Do not blindly create a second cash expense when the cost is already in the ledger. After `0009`, allocate project expenses through Finance/approved settlement flows; project PATCH no longer accepts arbitrary spend.
 
+## Privacy lifecycle upgrade (`0011_privacy_lifecycle`)
+
+Use the same synthetic-copy backup/maintenance-window discipline as `0009`. `0011` adds lifecycle columns/checks to `tenants` and `users`, nullable user/tenant/recipient-hash routing to `mail_jobs`, the migrator-only `workspace_purge_receipts` table, and narrowly scoped lifecycle/mail/self-scrub/purge functions. Existing rows default to active accounts/workspaces with null closure/tombstone fields, satisfying the new checks; there is no financial backfill in `0011`.
+
+- Legacy queued mail has null routing columns. Before any SMTP send, the worker decrypts one claimed job and calls `opspilot_mail_delivery_allowed`; stale legacy jobs for deleted accounts, inactive memberships/workspaces or revoked invitations are suppressed/scrubbed rather than delivered on legacy assumptions.
+- Runtime receives `EXECUTE` only on the reviewed invitation, due-workflow, mail-eligibility and GUC-checked self-notification scrub helpers. It receives **no** notification `UPDATE`, purge `EXECUTE` or receipt-table privilege. Final purge remains a separate operator action ([Privacy operations](PRIVACY_OPERATIONS.md)).
+- Do not rename a seeded `*_demo` database to evade safety checks. Runtime production config rejects `*_demo` DSNs, and the migrator refuses seeded demo slugs under `NODE_ENV=production`. The public `/demo` walkthrough is tab-local fictional data and needs no seed.
+
 ## Cutover and verification
 
-1. Apply `npm run db:migrate -- --grant-runtime` once in the migrator-only environment. Never give migrator credentials to web/worker. Re-running the command verifies journal hashes and reapplies reviewed runtime grants. `0010` adds five report/pagination indexes; schedule its short table-write locks with the same maintenance window on large legacy tables.
-2. Verify all 11 journal entries exist, all 33 `tenant_id` tables have `relrowsecurity=true`, and runtime remains `NOINHERIT NOBYPASSRLS` with no schema/database CREATE privilege.
+1. Apply `npm run db:migrate -- --grant-runtime` once in the migrator-only environment. Never give migrator credentials to web/worker. Re-running the command verifies journal hashes and reapplies reviewed runtime grants. `0010` adds five report/pagination indexes and `0011` adds lifecycle/FK/helper definitions; schedule their table-write locks with the same maintenance window on large legacy tables.
+2. Verify all **12** journal entries exist and runtime remains `NOINHERIT NOBYPASSRLS` with no schema/database CREATE privilege. On the fresh P0-07 catalog there are **41** public tables: **35** carry `tenant_id`, comprising **33** tenant-owned RLS tables plus exactly two reviewed non-RLS control-plane exceptions (`mail_jobs`, `workspace_purge_receipts`); user-scoped `notification_reads` brings total RLS-enabled tables to **34**. Verify rather than assume:
+
+   ```sql
+   SELECT count(*) AS journals FROM drizzle.__drizzle_migrations;
+
+   SELECT c.relname
+   FROM pg_class c
+   JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relkind = 'r'
+     AND EXISTS (
+       SELECT 1 FROM pg_attribute a
+       WHERE a.attrelid = c.oid AND a.attname = 'tenant_id'
+         AND a.attnum > 0 AND NOT a.attisdropped
+     )
+     AND NOT c.relrowsecurity
+   ORDER BY c.relname;
+
+   SELECT
+     has_function_privilege('opspilot_runtime',
+       'public.opspilot_purge_closed_workspace(integer,text,text,text)', 'EXECUTE')
+       AS runtime_can_purge,
+     has_table_privilege('opspilot_runtime', 'public.notifications', 'UPDATE')
+       AS runtime_can_update_notifications,
+     has_table_privilege('opspilot_runtime',
+       'public.workspace_purge_receipts', 'SELECT') AS runtime_can_read_receipts;
+   ```
+
+   The first catalog query must return only `mail_jobs` and `workspace_purge_receipts`; every privilege in the second query must be `false`.
+
 3. Verify project drift is zero:
 
    ```sql
@@ -80,4 +116,5 @@ If a nonzero difference is legitimate historical cost, have the finance owner re
    ```
 
 4. Start web and worker with runtime-only credentials. The worker performs completed/expired receipt cleanup every minute; monitor worker health so receipt retention does not grow without bound. Keep runtime receipt column grants narrow; do not grant table-wide INSERT/UPDATE/DELETE on `idempotency_keys`.
-5. Run the native API/financial/RLS gates against an isolated staging fixture and perform the authorized browser, load, backup/restore and managed-postgreSQL checks before considering real customer data.
+5. Run the complete native API/financial/RLS/reporting/privacy gates against an isolated `*_test` fixture, including export stream failure/cancellation, ownership/membership races and the guarded purge rehearsal. Then perform the authorized browser, load, encrypted off-site/PITR recovery and managed-PostgreSQL checks before considering real customer data.
+6. For an approved closure, follow [Privacy operations](PRIVACY_OPERATIONS.md): never add a runtime tenant-delete route/cron or treat the 30-day grace date as automatic statutory-retention clearance.

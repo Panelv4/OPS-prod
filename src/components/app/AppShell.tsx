@@ -166,7 +166,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { session } = useWorkspace();
   return (
     <WorkspaceChrome
-      key={`${session?.tenant?.id}:${session?.role}:${session?.permissions.join(",")}`}
+      key={`${session?.tenant?.id}:${session?.tenant?.lifecycleStatus}:${session?.role}:${session?.permissions.join(",")}`}
     >
       {children}
     </WorkspaceChrome>
@@ -195,17 +195,28 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
   // Print views bypass full shell chrome
   const isPrintRoute =
     pathname?.includes("/print") || pathname?.startsWith("/app/hrms/payslip/");
+  const isClosing = session?.tenant.lifecycleStatus === "closing";
+
+  useEffect(() => {
+    if (isClosing && pathname !== "/app/settings") {
+      router.replace("/app/settings");
+    }
+  }, [isClosing, pathname, router]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (
+        !isClosing &&
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "k"
+      ) {
         e.preventDefault();
         setSearchOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [isClosing]);
 
   useEffect(() => {
     if (!searchOpen || !searchQuery.trim()) {
@@ -326,7 +337,7 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
   if (!session.user.emailVerified)
     return <VerifyEmail onLogout={handleLogout} />;
 
-  if (isPrintRoute) {
+  if (isPrintRoute && !isClosing) {
     return <>{children}</>;
   }
 
@@ -370,13 +381,16 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
       href: "/app/inventory?new=product",
       perm: "inventory:write",
     },
-  ].filter((q) => can(q.perm));
+  ].filter((q) => !isClosing && can(q.perm));
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col bg-[#F8FAFC] dark:bg-[#0E1420] border-r border-slate-200/90 dark:border-slate-800/90">
       {/* Brand header */}
       <div className="flex h-14 items-center justify-between px-4 border-b border-slate-200/80 dark:border-slate-800/80">
-        <Link href="/app" onClick={() => setMobileOpen(false)}>
+        <Link
+          href={isClosing ? "/app/settings" : "/app"}
+          onClick={() => setMobileOpen(false)}
+        >
           <OpsPilotLogo size="sm" />
         </Link>
         <button
@@ -419,10 +433,25 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
               <button
                 key={ws.tenantId}
                 type="button"
+                disabled={
+                  ws.lifecycleStatus === "closing" &&
+                  ws.role !== "owner" &&
+                  ws.tenantId !== session.tenant.id
+                }
+                title={
+                  ws.lifecycleStatus === "closing"
+                    ? ws.role === "owner"
+                      ? "Closing workspace: owner export or cancellation"
+                      : "Closing workspace: account self-service only"
+                    : undefined
+                }
                 onClick={() => switchWorkspace(ws.tenantId)}
                 className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
               >
-                <span className="truncate font-medium">{ws.name}</span>
+                <span className="truncate font-medium">
+                  {ws.name}
+                  {ws.lifecycleStatus === "closing" ? " (closing)" : ""}
+                </span>
                 {ws.tenantId === session.tenant.id && (
                   <Check className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
                 )}
@@ -449,9 +478,10 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
         {NAV_GROUPS.map((group) => {
           const visibleItems = group.items.filter(
             (it) =>
-              !it.permission ||
-              can(it.permission) ||
-              (it.href === "/app/hrms" && can("hrms:payroll")),
+              (!isClosing || it.href === "/app/settings") &&
+              (!it.permission ||
+                can(it.permission) ||
+                (it.href === "/app/hrms" && can("hrms:payroll"))),
           );
           if (visibleItems.length === 0) return null;
           return (
@@ -553,19 +583,21 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
             </button>
 
             {/* Global Search Trigger */}
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              className="flex h-9 w-48 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-3 text-xs text-slate-500 transition-colors hover:border-slate-300 hover:bg-slate-100/70 sm:w-72 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-400 dark:hover:border-slate-700"
-            >
-              <span className="flex items-center gap-2 truncate">
-                <Search className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Search workspace…</span>
-              </span>
-              <kbd className="hidden rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-400 sm:inline dark:border-slate-700 dark:bg-slate-800">
-                ⌘K
-              </kbd>
-            </button>
+            {!isClosing && (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="flex h-9 w-48 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-3 text-xs text-slate-500 transition-colors hover:border-slate-300 hover:bg-slate-100/70 sm:w-72 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-400 dark:hover:border-slate-700"
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Search workspace…</span>
+                </span>
+                <kbd className="hidden rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-400 sm:inline dark:border-slate-700 dark:bg-slate-800">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -606,95 +638,103 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
             <ThemeToggleButton />
 
             {/* Notifications Bell */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={openNotifications}
-                aria-label="Notifications"
-                className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <Bell className="h-4 w-4" />
-                {session.unreadNotifications > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-semibold text-white tabular">
-                    {session.unreadNotifications > 9
-                      ? "9+"
-                      : session.unreadNotifications}
-                  </span>
-                )}
-              </button>
-
-              {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-                  <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-slate-800">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                      Notifications
+            {!isClosing && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={openNotifications}
+                  aria-label="Notifications"
+                  className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <Bell className="h-4 w-4" />
+                  {session.unreadNotifications > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-semibold text-white tabular">
+                      {session.unreadNotifications > 9
+                        ? "9+"
+                        : session.unreadNotifications}
                     </span>
-                    <button
-                      type="button"
-                      onClick={markAllRead}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
-                    >
-                      <CheckCheck className="h-3.5 w-3.5" />
-                      Mark all read
-                    </button>
+                  )}
+                </button>
+
+                {notifOpen && (
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Notifications
+                      </span>
+                      <button
+                        type="button"
+                        onClick={markAllRead}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                        Mark all read
+                      </button>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {notifItems.length === 0 ? (
+                        <div className="px-4 py-8 text-center text-xs text-slate-500">
+                          You are all caught up.
+                        </div>
+                      ) : (
+                        notifItems.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={async () => {
+                              if (!n.isRead) {
+                                await apiFetch("/api/notifications", {
+                                  method: "PATCH",
+                                  body: JSON.stringify({ id: n.id }),
+                                });
+                                await refreshSession();
+                              }
+                              setNotifOpen(false);
+                              if (n.link) router.push(n.link);
+                            }}
+                            className={`flex w-full flex-col gap-0.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                              !n.isRead
+                                ? "bg-indigo-50/40 dark:bg-indigo-950/20"
+                                : ""
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                                {n.title}
+                              </span>
+                              {!n.isRead && (
+                                <span className="h-2 w-2 shrink-0 rounded-full bg-indigo-600" />
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-400">
+                              {n.message}
+                            </p>
+                          </button>
+                        ))
+                      )}
+                    </div>
                   </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                    {notifItems.length === 0 ? (
-                      <div className="px-4 py-8 text-center text-xs text-slate-500">
-                        You are all caught up.
-                      </div>
-                    ) : (
-                      notifItems.map((n) => (
-                        <button
-                          key={n.id}
-                          type="button"
-                          onClick={async () => {
-                            if (!n.isRead) {
-                              await apiFetch("/api/notifications", {
-                                method: "PATCH",
-                                body: JSON.stringify({ id: n.id }),
-                              });
-                              await refreshSession();
-                            }
-                            setNotifOpen(false);
-                            if (n.link) router.push(n.link);
-                          }}
-                          className={`flex w-full flex-col gap-0.5 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
-                            !n.isRead
-                              ? "bg-indigo-50/40 dark:bg-indigo-950/20"
-                              : ""
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                              {n.title}
-                            </span>
-                            {!n.isRead && (
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-indigo-600" />
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-400">
-                            {n.message}
-                          </p>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
         </header>
 
         {/* Page Main Content */}
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8 max-w-[1440px] w-full mx-auto">
-          {children}
+          {isClosing && pathname !== "/app/settings" ? (
+            <div className="text-xs text-slate-500">
+              Redirecting to Privacy &amp; Data…
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
 
       {/* Global Search Command Modal */}
       <Modal
-        open={searchOpen}
+        open={searchOpen && !isClosing}
         onClose={() => setSearchOpen(false)}
         title="Global Workspace Search"
         subtitle={`Search customers, employees, invoices, products, tasks, projects & documents in ${session.tenant.name}`}

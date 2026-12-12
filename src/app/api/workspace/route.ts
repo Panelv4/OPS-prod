@@ -37,6 +37,11 @@ import {
 } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
 import { withTenantScope } from "@/db/tenant-context";
+import {
+  cancelWorkspaceClosure,
+  requestWorkspaceClosure,
+} from "@/lib/privacy-lifecycle";
+import { checkRateLimit } from "@/lib/rate-limit";
 
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
@@ -48,6 +53,8 @@ export const GET = withRequestScope(async function GET(request: Request) {
         userId: users.id,
         fullName: users.fullName,
         email: users.email,
+        emailVerified: users.emailVerified,
+        accountStatus: users.accountStatus,
         role: workspaceMembers.role,
         title: workspaceMembers.title,
         status: workspaceMembers.status,
@@ -110,6 +117,9 @@ export const GET = withRequestScope(async function GET(request: Request) {
         taxId: ctx.tenant.taxId,
         address: ctx.tenant.address,
         website: ctx.tenant.website,
+        lifecycleStatus: ctx.tenant.lifecycleStatus,
+        closureRequestedAt: ctx.tenant.closureRequestedAt,
+        purgeAfter: ctx.tenant.purgeAfter,
         plan: ctx.tenant.plan,
         aiProvider: ctx.tenant.aiProvider,
         aiModel: ctx.tenant.aiModel,
@@ -144,6 +154,8 @@ const patchWorkspaceSchema = z.object({
       "create_workspace",
       "update_widgets",
       "accept_invitation",
+      "request_closure",
+      "cancel_closure",
     ])
     .default("update_settings"),
   name: z.string().min(2).max(120).optional(),
@@ -163,6 +175,8 @@ const patchWorkspaceSchema = z.object({
   aiApiKey: z.string().max(300).optional(),
   clearAiApiKey: z.boolean().optional(),
   inviteCode: z.string().max(120).optional(),
+  currentPassword: z.string().min(1).max(128).optional(),
+  confirmationSlug: z.string().min(1).max(100).optional(),
   targetTenantId: z.number().int().positive().optional(),
   dashboardWidgets: z
     .array(
@@ -180,6 +194,54 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = patchWorkspaceSchema.parse(await readJson(request));
+
+    if (
+      ctx.tenant.lifecycleStatus === "closing" &&
+      ![
+        "cancel_closure",
+        "switch_workspace",
+        "accept_invitation",
+        "create_workspace",
+      ].includes(body.action)
+    )
+      throw new ApiError(
+        423,
+        "Workspace is closing; only account-level workspace transitions or owner cancellation are available.",
+      );
+    if (
+      ctx.tenant.lifecycleStatus === "closing" &&
+      body.action === "cancel_closure" &&
+      ctx.role !== "owner"
+    )
+      throw new ApiError(403, "Only the workspace owner can cancel closure.");
+    if (body.action === "request_closure" || body.action === "cancel_closure") {
+      if (
+        !(
+          await checkRateLimit(
+            `privacy-workspace:${ctx.tenantId}`,
+            5,
+            3_600_000,
+          )
+        ).allowed
+      )
+        throw new ApiError(429, "Too many workspace lifecycle attempts.");
+      if (!body.currentPassword)
+        throw new ApiError(400, "Current password is required.");
+      const result =
+        body.action === "request_closure"
+          ? await requestWorkspaceClosure({
+              ctx,
+              currentPassword: body.currentPassword,
+              confirmationSlug: body.confirmationSlug || "",
+            })
+          : await cancelWorkspaceClosure({
+              ctx,
+              currentPassword: body.currentPassword,
+            });
+      return NextResponse.json(result, {
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
 
     if (body.action === "accept_invitation") {
       return await db.transaction(async (tx) => {
@@ -220,6 +282,7 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
         );
         const res = NextResponse.json({
           ok: true,
+          tenantId: invite.tenantId,
           csrfToken: session.csrfToken,
         });
         attachSessionCookie(res, session.rawToken, session.expiresAt, request);
@@ -231,8 +294,13 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
         throw new ApiError(400, "targetTenantId is required.");
       }
       const [membership] = await db
-        .select()
+        .select({
+          tenantId: workspaceMembers.tenantId,
+          role: workspaceMembers.role,
+          lifecycleStatus: tenants.lifecycleStatus,
+        })
         .from(workspaceMembers)
+        .innerJoin(tenants, eq(tenants.id, workspaceMembers.tenantId))
         .where(
           and(
             eq(workspaceMembers.tenantId, body.targetTenantId),
@@ -241,19 +309,32 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           ),
         )
         .limit(1);
-      if (!membership) {
+      if (
+        !membership ||
+        (membership.lifecycleStatus !== "active" &&
+          !(
+            membership.lifecycleStatus === "closing" &&
+            membership.role === "owner"
+          ))
+      ) {
         throw new ApiError(403, "You do not have access to that workspace.");
       }
       const next = await db.transaction(async (tx) => {
         await tx.delete(sessions).where(eq(sessions.id, ctx.sessionId));
         return createSession(
-          { userId: ctx.user.id, tenantId: membership.tenantId, request },
+          {
+            userId: ctx.user.id,
+            tenantId: membership.tenantId,
+            request,
+            allowClosingTenant: membership.lifecycleStatus === "closing",
+          },
           tx,
         );
       });
       const res = NextResponse.json({
         ok: true,
         activeTenantId: membership.tenantId,
+        tenantId: membership.tenantId,
         csrfToken: next.csrfToken,
       });
       attachSessionCookie(res, next.rawToken, next.expiresAt, request);
@@ -319,6 +400,7 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           {
             ok: true,
             workspace: { id: newTenant.id, name: newTenant.name },
+            tenantId: newTenant.id,
             csrfToken: next.csrfToken,
           },
           { status: 201 },
