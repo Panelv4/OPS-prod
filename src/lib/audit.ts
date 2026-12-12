@@ -71,7 +71,11 @@ export async function createNotification(
 ): Promise<void> {
   const recipients = process.env.SMTP_HOST
     ? await store
-        .select({ email: users.email, prefs: users.notificationPrefs })
+        .select({
+          id: users.id,
+          email: users.email,
+          prefs: users.notificationPrefs,
+        })
         .from(workspaceMembers)
         .innerJoin(users, eq(users.id, workspaceMembers.userId))
         .where(
@@ -79,6 +83,7 @@ export async function createNotification(
             eq(workspaceMembers.tenantId, params.tenantId),
             eq(workspaceMembers.status, "active"),
             eq(users.emailVerified, true),
+            eq(users.accountStatus, "active"),
             params.userId ? eq(users.id, params.userId) : undefined,
             params.targetRole
               ? eq(
@@ -97,6 +102,7 @@ export async function createNotification(
       r.email,
       "There is a new workspace notification. Sign in to review it.",
       new Date(Date.now() + 86400_000),
+      { userId: r.id, tenantId: params.tenantId },
     );
   await store.insert(notifications).values({
     tenantId: params.tenantId,

@@ -38,6 +38,9 @@ export interface SessionTenant {
   taxId: string | null;
   address: string | null;
   website: string | null;
+  lifecycleStatus: "active" | "closing";
+  closureRequestedAt: string | null;
+  purgeAfter: string | null;
   plan: string;
   billingStatus: string;
   aiProvider: string;
@@ -67,6 +70,7 @@ export interface SessionData {
     slug: string;
     plan: string;
     role: WorkspaceRole;
+    lifecycleStatus?: "active" | "closing";
   }>;
   unreadNotifications: number;
 }

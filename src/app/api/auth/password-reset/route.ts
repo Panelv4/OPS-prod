@@ -46,7 +46,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
       const [user] = await db
         .select()
         .from(users)
-        .where(eq(users.email, email))
+        .where(and(eq(users.email, email), eq(users.accountStatus, "active")))
         .limit(1);
 
       if (
@@ -69,6 +69,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
             email,
             `Enter this recovery code within 30 minutes:\n${rawToken}`,
             expiresAt,
+            { userId: user.id },
           );
         });
       }
@@ -96,6 +97,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
         })
         .where(
           and(
+            eq(users.accountStatus, "active"),
             eq(users.resetTokenHash, tokenHash),
             gt(users.resetTokenExpiresAt, new Date()),
           ),

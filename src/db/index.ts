@@ -90,6 +90,32 @@ function createPool(): Pool {
         (config && typeof config === "object"
           ? (config as ScopedConfig)[queryScope]
           : undefined) ?? currentTenantScope();
+      const statementText =
+        typeof config === "string"
+          ? config
+          : config && typeof config === "object" && "text" in config
+            ? String((config as { text?: unknown }).text || "")
+            : "";
+      if (/^\s*ROLLBACK\b/i.test(statementText)) {
+        // Session-level SET inside a failed multi-scope transaction is undone
+        // by ROLLBACK. Never issue bindScope's SET in an aborted transaction,
+        // and force the next borrower/statement to rebind the reverted GUCs.
+        return runInTenantScope(scope, () => {
+          if (callback) {
+            void (original as unknown as (...args: unknown[]) => void)(
+              ...input,
+              (error: Error | null, result?: unknown) => {
+                bindings.delete(client);
+                runInTenantScope(scope, () => callback(error, result));
+              },
+            );
+            return undefined;
+          }
+          return (original(...input) as Promise<unknown>).finally(() =>
+            bindings.delete(client),
+          );
+        });
+      }
       return runInTenantScope(scope, () => {
         if (callback) {
           void bindScope(client, scope).then(

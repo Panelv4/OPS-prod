@@ -118,9 +118,32 @@ test("Schema catalog requires RLS on every tenant-owned table", async () => {
     order by c.relname
   `);
   assert.ok(result.rows.length >= 32);
+  // Exact reviewed control-plane exceptions, never an open-ended exclusion:
+  // mail_jobs is the encrypted cross-tenant worker queue (with post-claim
+  // lifecycle/membership rechecks); purge receipts outlive the erased tenant
+  // and receive no runtime table grant. Any new non-RLS tenant reference fails.
+  const reviewedControlPlane = new Set([
+    "mail_jobs",
+    "workspace_purge_receipts",
+  ]);
   assert.deepEqual(
-    result.rows.filter((row) => !row.has_rls).map((row) => row.table_name),
+    result.rows
+      .filter(
+        (row) => !row.has_rls && !reviewedControlPlane.has(row.table_name),
+      )
+      .map((row) => row.table_name),
     [],
+  );
+  const receiptPrivilege = await pool.query<{ allowed: boolean }>(
+    "select has_table_privilege(current_user, 'public.workspace_purge_receipts', 'SELECT') as allowed",
+  );
+  assert.equal(receiptPrivilege.rows[0]?.allowed, false);
+  await assert.rejects(
+    pool.query(
+      "select receipt_id from public.workspace_purge_receipts limit 1",
+    ),
+    (error: { code?: string; cause?: { code?: string } }) =>
+      (error.cause?.code || error.code) === "42501",
   );
   const userScoped = await pool.query<{ relrowsecurity: boolean }>(
     "select relrowsecurity from pg_class where oid = 'public.notification_reads'::regclass",
@@ -318,6 +341,47 @@ test("RLS scope remains isolated across concurrent pooled queries and transactio
       [tenantId],
     );
   });
+});
+
+test("ROLLBACK invalidates cached session GUC bindings even after an aborted scope switch", async () => {
+  const scopeA = { tenantId: tenantA, userId: userA };
+  const scopeB = { tenantId: tenantB, userId: userB };
+  const client = await withTenantScope(scopeA, () => pool.connect());
+  const currentScope = async (expected: typeof scopeA) => {
+    const result = await withTenantScope(expected, () =>
+      client.query<{ tenant: string; actor: string }>(
+        "select current_setting('opspilot.tenant_id', true) tenant, current_setting('opspilot.user_id', true) actor",
+      ),
+    );
+    assert.deepEqual(result.rows[0], {
+      tenant: String(expected.tenantId),
+      actor: String(expected.userId),
+    });
+  };
+  try {
+    // Session SET inside a transaction is reverted by ROLLBACK. A stale cache
+    // would skip rebinding B here and silently expose the pre-BEGIN A scope.
+    await withTenantScope(scopeA, () => client.query("BEGIN"));
+    await currentScope(scopeA);
+    await withTenantScope(scopeB, () => client.query("SELECT 1"));
+    await currentScope(scopeB);
+    await withTenantScope(scopeB, () => client.query("ROLLBACK"));
+    await currentScope(scopeB);
+
+    // In an aborted transaction ROLLBACK itself must not be preceded by SET.
+    await withTenantScope(scopeA, () => client.query("BEGIN"));
+    await withTenantScope(scopeB, () => client.query("SELECT 1"));
+    await assert.rejects(
+      withTenantScope(scopeB, () => client.query("SELECT 1 / 0")),
+      (error: { code?: string; cause?: { code?: string } }) =>
+        (error.cause?.code || error.code) === "22012",
+    );
+    await withTenantScope(scopeA, () => client.query("ROLLBACK"));
+    await currentScope(scopeA);
+    await currentScope(scopeB);
+  } finally {
+    client.release();
+  }
 });
 
 test("Due-workflow discovery exposes only tenant IDs and worker reads stay scoped", async () => {

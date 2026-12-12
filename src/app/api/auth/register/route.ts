@@ -139,7 +139,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
             role,
             title: role.replace("_", " "),
           });
-          await queueVerification(user, tx);
+          await queueVerification(user, tx, workspace.id);
           await createNotification(
             {
               tenantId: workspace.id,

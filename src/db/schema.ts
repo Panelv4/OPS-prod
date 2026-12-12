@@ -12,6 +12,7 @@ import {
   foreignKey,
   pgPolicy,
   check,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -116,10 +117,18 @@ export const users = pgTable(
         automationAlerts: true,
       }),
     lastLoginAt: timestamp("last_login_at"),
+    accountStatus: text("account_status").notNull().default("active"),
+    deletedAt: timestamp("deleted_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("users_email_idx").on(t.email)],
+  (t) => [
+    uniqueIndex("users_email_idx").on(t.email),
+    check(
+      "users_account_lifecycle_chk",
+      sql`(${t.accountStatus} = 'active' and ${t.deletedAt} is null) or (${t.accountStatus} = 'deleted' and ${t.deletedAt} is not null)`,
+    ),
+  ],
 );
 
 export const tenants = pgTable(
@@ -175,10 +184,27 @@ export const tenants = pgTable(
       .$type<Record<string, string[]>>()
       .notNull()
       .default({}),
+    lifecycleStatus: text("lifecycle_status").notNull().default("active"),
+    closureRequestedAt: timestamp("closure_requested_at"),
+    purgeAfter: timestamp("purge_after"),
+    closureRequestedBy: integer("closure_requested_by").references(
+      () => users.id,
+      { onDelete: "set null" },
+    ),
+    legalHold: boolean("legal_hold").notNull().default(false),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("tenants_slug_idx").on(t.slug)],
+  (t) => [
+    uniqueIndex("tenants_slug_idx").on(t.slug),
+    index("tenants_closing_purge_idx")
+      .on(t.lifecycleStatus, t.purgeAfter)
+      .where(sql`${t.lifecycleStatus} = 'closing'`),
+    check(
+      "tenants_lifecycle_chk",
+      sql`(${t.lifecycleStatus} = 'active' and ${t.closureRequestedAt} is null and ${t.purgeAfter} is null) or (${t.lifecycleStatus} = 'closing' and ${t.closureRequestedAt} is not null and ${t.purgeAfter} > ${t.closureRequestedAt})`,
+    ),
+  ],
 );
 
 export const workspaceMembers = pgTable(
@@ -872,11 +898,7 @@ export const transactions = pgTable(
 
     index("transactions_tenant_idx").on(t.tenantId),
     index("transactions_date_idx").on(t.tenantId, t.transactionDate),
-    index("transactions_list_page_idx").on(
-      t.tenantId,
-      t.transactionDate,
-      t.id,
-    ),
+    index("transactions_list_page_idx").on(t.tenantId, t.transactionDate, t.id),
   ],
 ).enableRLS();
 
@@ -1338,15 +1360,15 @@ export const notifications = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
-    tenantPolicy(),index("notifications_tenant_idx").on(t.tenantId, t.isRead)],
+    tenantPolicy(),
+    index("notifications_tenant_idx").on(t.tenantId, t.isRead),
+  ],
 ).enableRLS();
 
 export interface AiPendingAction {
   id: string;
   actionType:
-    | "send_overdue_reminders"
-    | "create_task"
-    | "create_workflow_draft";
+    "send_overdue_reminders" | "create_task" | "create_workflow_draft";
   summary: string;
   payload: Record<string, unknown>;
   status: "pending" | "confirmed" | "cancelled";
@@ -1377,7 +1399,9 @@ export const aiMessages = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
-    userOwnedTenantPolicy(),index("ai_messages_tenant_user_idx").on(t.tenantId, t.userId)],
+    userOwnedTenantPolicy(),
+    index("ai_messages_tenant_user_idx").on(t.tenantId, t.userId),
+  ],
 ).enableRLS();
 
 export const billingEvents = pgTable(
@@ -1394,8 +1418,7 @@ export const billingEvents = pgTable(
     actorName: text("actor_name").notNull(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
-  (t) => [
-    tenantPolicy(),index("billing_events_tenant_idx").on(t.tenantId)],
+  (t) => [tenantPolicy(), index("billing_events_tenant_idx").on(t.tenantId)],
 ).enableRLS();
 
 export const rateWindows = pgTable(
@@ -1423,8 +1446,19 @@ export const mailJobs = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     finishedAt: timestamp("finished_at"),
+    recipientHash: text("recipient_hash"),
+    userId: integer("user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    tenantId: integer("tenant_id").references(() => tenants.id, {
+      onDelete: "set null",
+    }),
   },
-  (t) => [index("mail_due_idx").on(t.status, t.runAfter)],
+  (t) => [
+    index("mail_due_idx").on(t.status, t.runAfter),
+    index("mail_recipient_idx").on(t.recipientHash, t.status),
+    index("mail_tenant_idx").on(t.tenantId, t.status),
+  ],
 );
 
 export const gatewayEvents = pgTable("gateway_events", {
@@ -1507,7 +1541,9 @@ export const milestones = pgTable(
     reachedAt: timestamp("reached_at").notNull().defaultNow(),
   },
   (t) => [
-    tenantPolicy(),uniqueIndex("workspace_milestone_once_idx").on(t.tenantId, t.step)],
+    tenantPolicy(),
+    uniqueIndex("workspace_milestone_once_idx").on(t.tenantId, t.step),
+  ],
 ).enableRLS();
 
 // A read receipt belongs to one user; a broadcast's state must not change for their teammates.
@@ -1522,5 +1558,20 @@ export const notificationReads = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
   },
   (t) => [
-    notificationReceiptPolicy(),uniqueIndex("notification_read_once").on(t.notificationId, t.userId)],
+    notificationReceiptPolicy(),
+    uniqueIndex("notification_read_once").on(t.notificationId, t.userId),
+  ],
 ).enableRLS();
+
+// Migrator-only evidence retained after a tenant and its append-only audit rows
+// are erased. Runtime receives no table grant; there is deliberately no tenant FK.
+export const workspacePurgeReceipts = pgTable("workspace_purge_receipts", {
+  receiptId: uuid("receipt_id").primaryKey().defaultRandom(),
+  tenantId: integer("tenant_id").notNull().unique(),
+  slugSha256: text("slug_sha256").notNull(),
+  approvalRef: text("approval_ref").notNull(),
+  purgedBy: text("purged_by").notNull(),
+  purgedAt: timestamp("purged_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});

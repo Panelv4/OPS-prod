@@ -12,6 +12,8 @@ import {
   workflows,
   workflowExecutions,
   mailJobs,
+  users,
+  workspaceMembers,
 } from "../src/db/schema";
 import {
   reconcileBilling,
@@ -24,6 +26,7 @@ import { checkRateLimit } from "../src/lib/rate-limit";
 import { vaultMaterial } from "../src/lib/config";
 import {
   encryptSecret,
+  sha256,
   validatePasswordStrength,
   validateUploadFile,
 } from "../src/lib/security";
@@ -266,6 +269,14 @@ tenantTest("Mail worker: real loopback SMTP, scrubbed delivery log, retry and te
       SMTP_FROM: "fixture@example.test",
     });
     const transport = smtpTransport()!;
+    const recipientEmail = `mail-${tag}@example.test`;
+    const [recipient] = await db.insert(users).values({
+      email: recipientEmail,
+      passwordHash: "fixture-not-a-login",
+      fullName: "Mail Fixture",
+      emailVerified: true,
+    }).returning({ id: users.id });
+    await db.insert(workspaceMembers).values({ tenantId, userId: recipient.id, role: "employee" });
     const insert = async () =>
       (
         await db
@@ -274,10 +285,13 @@ tenantTest("Mail worker: real loopback SMTP, scrubbed delivery log, retry and te
             kind: "verification",
             payload: encryptSecret(
               JSON.stringify({
-                to: "fixture@example.test",
+                to: recipientEmail,
                 text: "Fixture only",
               }),
             ),
+            recipientHash: sha256(recipientEmail),
+            userId: recipient.id,
+            tenantId,
             runAfter: new Date(0),
             expiresAt: new Date(Date.now() + 60000),
           })
