@@ -2,7 +2,7 @@
 
 A workspace for small service agencies: bring in a customer, scope a project, log delivery time, issue an invoice, record a payment, and see what remains to collect. The existing CRM, finance, people, inventory, procurement, documents, assistant and workflow modules are retained. Start with one engagement, not thirteen modules.
 
-**Release state: local release candidate, not approved for customer data or paid launch.** Read [the release decision and evidence](PRODUCTION_READINESS.md). `/demo` is a disposable browser walkthrough; it does not sign anyone into a database. There is no live payment switch in this release.
+
 
 ## Run locally
 
