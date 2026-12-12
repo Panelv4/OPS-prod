@@ -1,0 +1,77 @@
+# OPS-prod engineering backlog · 2026-12-12
+
+This ledger is based on direct source review of commit `c36d002` and disposable local execution. It supersedes neither the historical archive findings in `AUDIT.md` nor the release evidence in `PRODUCTION_READINESS.md`; it tracks the current transformation.
+
+## Baseline architecture and inventory
+
+- **Frontend:** Next.js 16 App Router, React 19 client screens, Tailwind v4, custom UI primitives, Recharts. `WorkspaceProvider` holds only the CSRF token in memory; the session bearer is an HttpOnly cookie.
+- **Backend:** 25 same-origin JSON route modules under `src/app/api`, Zod validation, streamed body limits, server session lookup, active-membership resolution, role/custom permission checks, and Drizzle ORM over node-postgres.
+- **Data:** 39 application tables across identity, CRM, procurement/inventory, sales, documents, immutable cash ledger, HR/payroll estimates, projects/time, workflows, notifications, AI, billing and telemetry. Seven versioned SQL migrations. Composite tenant foreign keys protect most cross-module relations. No RLS in the baseline.
+- **Auth:** bcrypt, hashed opaque session/verification/recovery/invitation tokens, 14-day absolute sessions, email verification gate, CSRF and origin checks, database-backed fixed-window throttles, session revocation on security transitions.
+- **Billing:** Stripe **test-mode only** Checkout/Portal and signed raw-body webhook reconciliation. No live charging mode and no external provider credentials in this environment.
+- **Jobs:** PostgreSQL-backed encrypted mail outbox and workflow checkpoints; SKIP LOCKED claims, exponential retry, terminal failed states, daily tenant sweeps, graceful stop flag.
+- **Files:** Base64 content in PostgreSQL (current and version rows), 5 MiB decoded limit, MIME/extension/shallow-signature validation, role/visibility checks. No external object storage or malware scanner.
+- **Operations:** non-root multi-stage Dockerfile, Compose with separate bootstrap/migrator/runtime credentials, CI with PostgreSQL service and disposable Compose rehearsal, custom-format backup and guarded restore scripts. No local Docker daemon in this sandbox.
+
+### API surface reviewed
+
+| Route | Methods | Primary server gate |
+|---|---|---|
+| `/api/health` | GET | Public read-only schema probe |
+| `/api/auth/register`, `/login`, `/password-reset` | POST | Public, throttled and schema validated |
+| `/api/auth/logout`, `/me` | GET/POST/PATCH as implemented | Session; CSRF on mutations |
+| `/api/workspace`, `/workspace/members` | GET/POST/PATCH/DELETE | Membership + action-specific owner/RBAC checks |
+| `/api/dashboard` | GET | `dashboard:view` + per-source permissions |
+| `/api/crm/customers`, `/crm/customers/import`, `/crm/leads` | GET/POST/PATCH/DELETE | CRM permissions |
+| `/api/projects` | GET/POST/PATCH/DELETE | Project permissions + related-object checks |
+| `/api/sales/invoices` | GET/POST/PATCH | Sales permissions; refund has a separate gate |
+| `/api/finance` | GET/POST/PATCH | Finance view/write/reverse permissions |
+| `/api/inventory`, `/procurement` | GET/POST/PATCH | Module + adjustment/approval/finance gates |
+| `/api/hrms` | GET/POST/PATCH | HR view/write/confidential/payroll and self checks |
+| `/api/documents` | GET/POST/DELETE | Document permissions + visibility |
+| `/api/notifications`, `/search` | GET/PATCH, GET | Caller audience / per-entity module permissions |
+| `/api/ai` | GET/POST | `ai:use` + per-tool/source/confirmation gates |
+| `/api/automations` | GET/POST/PATCH/DELETE | Automation view/write/approve gates |
+| `/api/billing`, `/billing/webhook` | GET/POST | Owner billing / Stripe test webhook signature |
+
+### What already works locally
+
+- Reproducible clean install, lint, typecheck and a 44-route production build without runtime secrets.
+- Clean split-role migration and restricted runtime ACL verification.
+- Registration, private-fixture email verification, login/logout, recovery, email-bound invitations, workspace switching and all seven default roles.
+- Tenant-scoped CRM, projects/time, quotations/orders/invoices, recorded payments/refunds, cash ledger/reversals, inventory/procurement, HR estimates, documents, search, notifications, deterministic AI and approved workflows.
+- Concurrent final-invoice-payment serialization and tenant-paired foreign keys.
+- Persistent workflow delay/approval/retry behavior and encrypted mail delivery to a loopback sink.
+
+## Prioritized findings and execution queue
+
+Severity reflects potential customer impact, not CVSS scoring. Status is updated only after executable evidence exists.
+
+| ID | Priority | Finding | Planned/implemented disposition |
+|---|---|---|---|
+| P0-01 | Critical | No PostgreSQL RLS; an omitted application filter exposes a tenant row under the shared runtime login | Add server-derived request tenant/user context and strict tenant policies on business tables; preserve app authorization; test direct role and concurrent tenants |
+| P0-02 | Critical | Development lockfile has `cross-spawn` critical/high advisories and `minimatch` low advisory; Drizzle generator transitives retain moderate esbuild advisories | Apply compatible lock updates; verify full and production audits; do not downgrade framework/tooling to hide advisories |
+| P0-03 | High | Client retries/double submissions for invoice payments, refunds, manual ledger entries, vendor payments and payroll disbursement are not persistently idempotent | Add tenant-scoped idempotency receipts, request-hash mismatch rejection and concurrent replay tests |
+| P0-04 | High | Lead conversion invents a deliverable `.com` email and does not atomically lock/convert the lead | Require a real supplied email; perform locked transactional conversion and regression tests |
+| P0-05 | High | Project `spentCents` is directly editable and can diverge from posted project expenses | Derive project spend from the posted ledger; remove arbitrary cost mutation |
+| P0-06 | High | Financial/report reads fetch complete tenant tables and aggregate/filter in JavaScript | Move finance/dashboard/AI aggregates to SQL and add bounded paginated list contracts and supporting indexes |
+| P0-07 | High | No customer account/workspace export or safe account deletion implementation | Add permission-scoped exports, account tombstoning/revocation, workspace closure/purge safeguards and privacy tests |
+| P0-08 | High | Unexpected API failures are swallowed without structured logs or correlation IDs; health is liveness/readiness-only and worker health is absent | Add redacted structured telemetry, request IDs, metrics/queue health, pool limits/timeouts and worker heartbeat |
+| P1-01 | High | Self-service attendance accepts arbitrary date/time; leave trusts client day count and permits invalid re-review transitions | Enforce server time for self punches, validate ranges/balances, and make review transitions consistent |
+| P1-02 | High | Vendor overpayment is silently clamped; PO receipt lock ordering can deadlock | Reject overpayment, support minor units/idempotency, and sort stock locks |
+| P1-03 | High | Hosted Billing performs Stripe network calls while holding a DB transaction/tenant lock; reconciliation similarly mixes provider I/O with DB locks | Separate provider reads/writes from short DB transactions and retain authoritative reconciliation/idempotency tests |
+| P1-04 | High | Mail delivery holds a DB row-lock transaction across SMTP I/O; jobs lack tenant metadata, error class and lease recovery observability | Add leased processing outside transactions, tenant metadata, retry/dead-letter inspection and restart tests |
+| P1-05 | Medium | Bcrypt cost 10 and 8-character password floor are below a stronger SaaS baseline; no global account-disable flag or session management view | Raise cost/minimum for new credentials with legacy verification compatibility; add deactivation and active-session revocation |
+| P1-06 | Medium | AES-GCM payload has no version/AAD or strict canonical decoding; key rotation is undocumented | Add versioned authenticated encryption with AAD and legacy read compatibility; document rotation |
+| P1-07 | Medium | Billing lacks trial entitlement handling, real sandbox rehearsal, disputes/price-switch matrix and authorized live configuration | Implement/test what can be proven locally; keep live launch blocked pending merchant credentials and explicit authorization |
+| P1-08 | Medium | Backups are unencrypted local logical dumps; off-site/PITR and automated scheduling are external | Add authenticated encryption, checksums, retention/off-site upload hooks and an isolated restore drill with measured timing |
+| P1-09 | Medium | File content is duplicated in current/version rows and detail responses include base64; no encryption/malware scanning | Remove accidental detail payload exposure, correct usage reporting, evaluate versioned encryption; document scanner/object-store boundary |
+| P2-01 | Medium | No current synthetic load/connection-pool benchmark or worker soak/recovery evidence | Add reproducible load and worker interruption tests; report before/after p50/p95/p99/RPS/errors/memory/connections |
+| P2-02 | Medium | Team assignments are display strings rather than membership-backed ACLs; project access is workspace-wide | Preserve working behavior; document limitation and avoid claiming per-project ACLs until designed/tested |
+| P2-03 | Medium | Browser accessibility, multi-browser coverage, CSP nonce/HSTS at trusted ingress, MFA/SSO and independent review remain open | Add feasible browser/security checks; leave external/independent gates explicitly open |
+
+## External blockers (not bypassed)
+
+- No authorized public staging/production environment, DNS/TLS ingress, managed PostgreSQL/PITR, off-site backup bucket, real sending domain/inbox, Stripe sandbox merchant, or live-payment authorization is supplied.
+- Docker Engine and Chromium are absent locally; native PostgreSQL/API tests can run here, while packaged container and browser evidence must be rerun in CI or an authorized environment.
+- Legal entity/operator details, retention schedule, counsel review, incident contacts and independent penetration/security review require human owners.
