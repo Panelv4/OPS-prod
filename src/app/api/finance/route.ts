@@ -1,8 +1,8 @@
-import { canAccessDocument } from "@/lib/permissions";
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, gt, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   customers,
@@ -17,21 +17,102 @@ import { ApiError, handleApiError, requireAuth } from "@/lib/auth";
 import { formatMoney, toCents } from "@/lib/finance";
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
+import { canAccessDocument, canViewPayroll } from "@/lib/permissions";
+import { withFinancialIdempotency } from "@/lib/idempotency";
+import {
+  getCashTotals,
+  getCategoryTotals,
+  getMonthlyCash,
+  getOpenInvoiceStats,
+  getOpenPurchaseOrderStats,
+} from "@/lib/report-queries";
+import {
+  pageOffset,
+  paginationMeta,
+  paginationQuerySchema,
+} from "@/lib/pagination";
 
-export async function GET(request: Request) {
+const financeQuerySchema = paginationQuerySchema.extend({
+  direction: z.enum(["all", "credit", "debit"]).default("all"),
+  category: z.string().trim().min(1).max(80).default("all"),
+  receivablesPage: paginationQuerySchema.shape.page,
+  payablesPage: paginationQuerySchema.shape.page,
+});
+
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "finance:view");
     const tId = ctx.tenantId;
-    const url = new URL(request.url);
-    const direction = url.searchParams.get("direction") || "all";
-    const category = url.searchParams.get("category") || "all";
+    const params = new URL(request.url).searchParams;
+    const query = financeQuerySchema.parse({
+      page: params.get("page") || undefined,
+      pageSize: params.get("pageSize") || undefined,
+      direction: params.get("direction") || undefined,
+      category: params.get("category") || undefined,
+      receivablesPage: params.get("receivablesPage") || undefined,
+      payablesPage: params.get("payablesPage") || undefined,
+    });
+    const payrollExcluded = !canViewPayroll(ctx.permissions);
+    const offset = pageOffset(query.page, query.pageSize);
+    const receivablesOffset = pageOffset(query.receivablesPage, query.pageSize);
+    const payablesOffset = pageOffset(query.payablesPage, query.pageSize);
+    const listWhere = and(
+      eq(transactions.tenantId, tId),
+      payrollExcluded ? ne(transactions.type, "payroll") : undefined,
+      query.direction !== "all"
+        ? eq(transactions.direction, query.direction)
+        : undefined,
+      query.category !== "all"
+        ? eq(transactions.category, query.category)
+        : undefined,
+    );
+    const openInvoicesWhere = and(
+      eq(invoices.tenantId, tId),
+      eq(invoices.docType, "invoice"),
+      gt(invoices.balanceCents, 0),
+      ne(invoices.status, "cancelled"),
+    );
+    const openPoWhere = and(
+      eq(purchaseOrders.tenantId, tId),
+      gt(purchaseOrders.balanceCents, 0),
+      ne(purchaseOrders.status, "cancelled"),
+    );
+    const today = new Date().toISOString().slice(0, 10);
 
-    const [txRows, receivableRows, payableRows] = await Promise.all([
+    const [
+      totals,
+      monthlyRows,
+      incomeCategories,
+      expenseCategories,
+      countRows,
+      txRows,
+      invoiceStats,
+      receivableRows,
+      payableStats,
+      payableRows,
+    ] = await Promise.all([
+      getCashTotals(tId, payrollExcluded),
+      getMonthlyCash(tId, payrollExcluded),
+      getCategoryTotals(tId, payrollExcluded, "credit", {
+        limit: 20,
+        includeOther: true,
+      }),
+      getCategoryTotals(tId, payrollExcluded, "debit", {
+        limit: 20,
+        includeOther: true,
+      }),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(transactions)
+        .where(listWhere),
       db
         .select()
         .from(transactions)
-        .where(eq(transactions.tenantId, tId))
-        .orderBy(desc(transactions.transactionDate), desc(transactions.id)),
+        .where(listWhere)
+        .orderBy(desc(transactions.transactionDate), desc(transactions.id))
+        .limit(query.pageSize)
+        .offset(offset),
+      getOpenInvoiceStats(tId, today),
       db
         .select({
           id: invoices.id,
@@ -43,15 +124,18 @@ export async function GET(request: Request) {
           customerCompany: customers.company,
         })
         .from(invoices)
-        .innerJoin(customers, eq(invoices.customerId, customers.id))
-        .where(
+        .innerJoin(
+          customers,
           and(
-            eq(invoices.tenantId, tId),
-            eq(invoices.docType, "invoice"),
-            gt(invoices.balanceCents, 0),
-            ne(invoices.status, "cancelled"),
+            eq(invoices.customerId, customers.id),
+            eq(invoices.tenantId, customers.tenantId),
           ),
-        ),
+        )
+        .where(openInvoicesWhere)
+        .orderBy(asc(invoices.dueDate), asc(invoices.id))
+        .limit(query.pageSize)
+        .offset(receivablesOffset),
+      getOpenPurchaseOrderStats(tId),
       db
         .select({
           id: purchaseOrders.id,
@@ -63,99 +147,64 @@ export async function GET(request: Request) {
           vendorName: vendors.name,
         })
         .from(purchaseOrders)
-        .innerJoin(vendors, eq(purchaseOrders.vendorId, vendors.id))
-        .where(
+        .innerJoin(
+          vendors,
           and(
-            eq(purchaseOrders.tenantId, tId),
-            gt(purchaseOrders.balanceCents, 0),
-            ne(purchaseOrders.status, "cancelled"),
+            eq(purchaseOrders.vendorId, vendors.id),
+            eq(purchaseOrders.tenantId, vendors.tenantId),
           ),
-        ),
+        )
+        .where(openPoWhere)
+        .orderBy(asc(purchaseOrders.expectedDate), asc(purchaseOrders.id))
+        .limit(query.pageSize)
+        .offset(payablesOffset),
     ]);
 
-    const postedRows = txRows.filter((t) => t.status === "posted");
-    let totalIncomeCents = 0;
-    let totalExpenseCents = 0;
-    const monthlyMap = new Map<
-      string,
-      { incomeCents: number; expenseCents: number }
-    >();
-    const incomeByCat = new Map<string, number>();
-    const expenseByCat = new Map<string, number>();
-
-    for (const tx of postedRows) {
-      const ym = tx.transactionDate.slice(0, 7);
-      const bucket = monthlyMap.get(ym) || { incomeCents: 0, expenseCents: 0 };
-      if (tx.direction === "credit") {
-        totalIncomeCents += tx.amountCents;
-        bucket.incomeCents += tx.amountCents;
-        incomeByCat.set(
-          tx.category,
-          (incomeByCat.get(tx.category) || 0) + tx.amountCents,
-        );
-      } else {
-        totalExpenseCents += tx.amountCents;
-        bucket.expenseCents += tx.amountCents;
-        expenseByCat.set(
-          tx.category,
-          (expenseByCat.get(tx.category) || 0) + tx.amountCents,
-        );
-      }
-      monthlyMap.set(ym, bucket);
-    }
-
-    const monthlyReport = Array.from(monthlyMap.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([month, b]) => ({
-        month,
-        incomeCents: b.incomeCents,
-        expenseCents: b.expenseCents,
-        netCashFlowCents: b.incomeCents - b.expenseCents,
-        income: Math.round(b.incomeCents / 100),
-        expenses: Math.round(b.expenseCents / 100),
-        net: Math.round((b.incomeCents - b.expenseCents) / 100),
-      }));
-
-    let filtered = txRows;
-    if (direction !== "all")
-      filtered = filtered.filter((t) => t.direction === direction);
-    if (category !== "all")
-      filtered = filtered.filter((t) => t.category === category);
+    const monthlyReport = monthlyRows.map((bucket) => ({
+      month: bucket.month,
+      incomeCents: bucket.incomeCents,
+      expenseCents: bucket.expenseCents,
+      netCashFlowCents: bucket.incomeCents - bucket.expenseCents,
+      income: Math.round(bucket.incomeCents / 100),
+      expenses: Math.round(bucket.expenseCents / 100),
+      net: Math.round((bucket.incomeCents - bucket.expenseCents) / 100),
+    }));
 
     return NextResponse.json({
       currency: ctx.tenant.currency,
       summary: {
-        totalIncomeCents,
-        totalExpenseCents,
-        netProfitCents: totalIncomeCents - totalExpenseCents,
-        receivablesCents: receivableRows.reduce(
-          (s, r) => s + r.balanceCents,
-          0,
-        ),
-        payablesCents: payableRows.reduce((s, p) => s + p.balanceCents, 0),
+        payrollExcluded,
+        totalIncomeCents: totals.incomeCents,
+        totalExpenseCents: totals.expenseCents,
+        netProfitCents: totals.incomeCents - totals.expenseCents,
+        receivablesCents: invoiceStats.balanceCents,
+        payablesCents: payableStats.balanceCents,
       },
-      profitAndLoss: {
-        incomeCategories: Array.from(incomeByCat.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map(([category, amountCents]) => ({ category, amountCents })),
-        expenseCategories: Array.from(expenseByCat.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map(([category, amountCents]) => ({ category, amountCents })),
-      },
+      profitAndLoss: { incomeCategories, expenseCategories },
       monthlyReport,
       receivables: receivableRows,
+      receivablesPagination: paginationMeta(
+        query.receivablesPage,
+        query.pageSize,
+        invoiceStats.count,
+      ),
       payables: payableRows,
-      transactions: filtered.filter(
-        (t) =>
-          t.type !== "payroll" ||
-          ctx.permissions.has("hrms:payroll") ||
-          ctx.permissions.has("hrms:confidential"),
+      payablesPagination: paginationMeta(
+        query.payablesPage,
+        query.pageSize,
+        payableStats.count,
+      ),
+      transactions: txRows,
+      pagination: paginationMeta(
+        query.page,
+        query.pageSize,
+        countRows[0]?.count || 0,
       ),
     });
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const createTxSchema = z.object({
   projectId: z.number().int().positive().nullable().optional(),
@@ -169,7 +218,7 @@ const createTxSchema = z.object({
   receiptDocumentId: z.number().int().positive().nullable().optional(),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "finance:write");
     const body = createTxSchema.parse(await readJson(request));
@@ -184,92 +233,98 @@ export async function POST(request: Request) {
       throw new ApiError(400, "Transaction amount must be greater than zero.");
     }
 
-    return await db.transaction(async (tx) => {
-      if (body.projectId) {
-        const [p] = ctx.permissions.has("projects:view")
-          ? await tx
-              .select({ id: projects.id })
-              .from(projects)
-              .where(
-                and(
-                  eq(projects.id, body.projectId),
-                  eq(projects.tenantId, ctx.tenantId),
-                ),
-              )
-          : [];
-        if (!p) throw new ApiError(404, "Project unavailable.");
-      }
-      if (body.receiptDocumentId) {
-        const [doc] = await tx
-          .select({ id: documents.id, visibility: documents.visibility })
-          .from(documents)
-          .where(
-            and(
-              eq(documents.id, body.receiptDocumentId),
-              eq(documents.tenantId, ctx.tenantId),
-            ),
-          )
-          .limit(1);
-        if (
-          !doc ||
-          !ctx.permissions.has("documents:view") ||
-          !canAccessDocument(doc.visibility, ctx.role, ctx.permissions)
-        ) {
-          throw new ApiError(
-            404,
-            "Receipt document not found in your workspace.",
-          );
+    return await withFinancialIdempotency(
+      ctx,
+      request,
+      "ledger.post",
+      body,
+      async (tx) => {
+        if (body.projectId) {
+          const [p] = ctx.permissions.has("projects:view")
+            ? await tx
+                .select({ id: projects.id })
+                .from(projects)
+                .where(
+                  and(
+                    eq(projects.id, body.projectId),
+                    eq(projects.tenantId, ctx.tenantId),
+                  ),
+                )
+            : [];
+          if (!p) throw new ApiError(404, "Project unavailable.");
         }
-      }
+        if (body.receiptDocumentId) {
+          const [doc] = await tx
+            .select({ id: documents.id, visibility: documents.visibility })
+            .from(documents)
+            .where(
+              and(
+                eq(documents.id, body.receiptDocumentId),
+                eq(documents.tenantId, ctx.tenantId),
+              ),
+            )
+            .limit(1);
+          if (
+            !doc ||
+            !ctx.permissions.has("documents:view") ||
+            !canAccessDocument(doc.visibility, ctx.role, ctx.permissions)
+          ) {
+            throw new ApiError(
+              404,
+              "Receipt document not found in your workspace.",
+            );
+          }
+        }
 
-      const direction = body.type === "income" ? "credit" : "debit";
-      const entryNumber = `TXN-${generateSecureToken(4).toUpperCase()}`;
+        const direction = body.type === "income" ? "credit" : "debit";
+        const entryNumber = `TXN-${generateSecureToken(4).toUpperCase()}`;
 
-      const [created] = await tx
-        .insert(transactions)
-        .values({
-          tenantId: ctx.tenantId,
-          entryNumber,
-          projectId: body.projectId ?? null,
-          type: body.type,
-          direction,
-          category: sanitizeText(body.category),
-          amountCents,
-          paymentMethod: sanitizeText(body.paymentMethod),
-          transactionDate:
-            body.transactionDate || new Date().toISOString().slice(0, 10),
-          description: sanitizeText(body.description),
-          receiptDocumentId: body.receiptDocumentId ?? null,
-          status: "posted",
-          actorName: ctx.user.fullName,
-          createdByUserId: ctx.user.id,
-        })
-        .returning();
-
-      await recordAuditLog(
-        {
-          tenantId: ctx.tenantId,
-          userId: ctx.user.id,
-          actorName: ctx.user.fullName,
-          action: `ledger.${body.type}_posted`,
-          module: "finance",
-          entityType: "transaction",
-          entityId: created.id,
-          summary: `Posted ${entryNumber}: ${body.type} of ${formatMoney(
+        const [created] = await tx
+          .insert(transactions)
+          .values({
+            tenantId: ctx.tenantId,
+            entryNumber,
+            projectId: body.projectId ?? null,
+            type: body.type,
+            direction,
+            category: sanitizeText(body.category),
             amountCents,
-            ctx.tenant.currency,
-          )} (${created.category})`,
-          ipAddress: ctx.ipAddress,
-        },
-        tx,
-      );
+            paymentMethod: sanitizeText(body.paymentMethod),
+            transactionDate:
+              body.transactionDate || new Date().toISOString().slice(0, 10),
+            description: sanitizeText(body.description),
+            receiptDocumentId: body.receiptDocumentId ?? null,
+            status: "posted",
+            actorName: ctx.user.fullName,
+            createdByUserId: ctx.user.id,
+          })
+          .returning();
 
-      return NextResponse.json({ transaction: created }, { status: 201 });
-    });
+        await recordAuditLog(
+          {
+            tenantId: ctx.tenantId,
+            userId: ctx.user.id,
+            actorName: ctx.user.fullName,
+            action: `ledger.${body.type}_posted`,
+            module: "finance",
+            entityType: "transaction",
+            entityId: created.id,
+            summary: `Posted ${entryNumber}: ${body.type} of ${formatMoney(
+              amountCents,
+              ctx.tenant.currency,
+            )} (${created.category})`,
+            ipAddress: ctx.ipAddress,
+          },
+          tx,
+        );
+
+        return NextResponse.json({ transaction: created }, { status: 201 });
+      },
+    );
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const reverseTxSchema = z.object({
   id: z.number().int().positive(),
@@ -280,90 +335,99 @@ const reverseTxSchema = z.object({
  * Historical financial transactions are NEVER silently overwritten or deleted.
  * Corrections post an auditable reversing entry and mark the original as `reversed`.
  */
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "finance:reverse");
     const body = reverseTxSchema.parse(await readJson(request));
 
-    return await db.transaction(async (tx) => {
-      const [original] = await tx
-        .select()
-        .from(transactions)
-        .where(
-          and(
-            eq(transactions.id, body.id),
-            eq(transactions.tenantId, ctx.tenantId),
-          ),
+    return await withFinancialIdempotency(
+      ctx,
+      request,
+      "ledger.reverse",
+      body,
+      async (tx) => {
+        const [original] = await tx
+          .select()
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.id, body.id),
+              eq(transactions.tenantId, ctx.tenantId),
+            ),
+          )
+          .limit(1)
+          .for("update");
+        if (!original) {
+          throw new ApiError(404, "Ledger entry not found in this workspace.");
+        }
+        if (
+          original.invoiceId ||
+          original.purchaseOrderId ||
+          original.type === "payroll"
         )
-        .limit(1)
-        .for("update");
-      if (!original) {
-        throw new ApiError(404, "Ledger entry not found in this workspace.");
-      }
-      if (
-        original.invoiceId ||
-        original.purchaseOrderId ||
-        original.type === "payroll"
-      )
-        throw new ApiError(
-          409,
-          "Correct linked settlements in their originating module.",
+          throw new ApiError(
+            409,
+            "Correct linked settlements in their originating module.",
+          );
+        if (original.status === "reversed") {
+          throw new ApiError(
+            400,
+            "This transaction has already been reversed.",
+          );
+        }
+
+        await tx
+          .update(transactions)
+          .set({ status: "reversed" })
+          .where(
+            and(
+              eq(transactions.id, original.id),
+              eq(transactions.tenantId, ctx.tenantId),
+            ),
+          );
+
+        const reversalEntryNumber = `REV-${generateSecureToken(4).toUpperCase()}`;
+        const [reversal] = await tx
+          .insert(transactions)
+          .values({
+            tenantId: ctx.tenantId,
+            entryNumber: reversalEntryNumber,
+            type: "reversal",
+            direction: original.direction === "credit" ? "debit" : "credit",
+            category: original.category,
+            amountCents: original.amountCents,
+            paymentMethod: original.paymentMethod,
+            transactionDate: new Date().toISOString().slice(0, 10),
+            description: `Reversal of ${original.entryNumber}: ${sanitizeText(body.reason)}`,
+            status: "reversed",
+            projectId: original.projectId,
+            reversalOfId: original.id,
+            actorName: ctx.user.fullName,
+            createdByUserId: ctx.user.id,
+          })
+          .returning();
+
+        await recordAuditLog(
+          {
+            tenantId: ctx.tenantId,
+            userId: ctx.user.id,
+            actorName: ctx.user.fullName,
+            action: "ledger.entry_reversed",
+            module: "finance",
+            entityType: "transaction",
+            entityId: original.id,
+            summary: `Reversed ${original.entryNumber} via ${reversalEntryNumber} — Reason: ${sanitizeText(
+              body.reason,
+            )}`,
+            ipAddress: ctx.ipAddress,
+          },
+          tx,
         );
-      if (original.status === "reversed") {
-        throw new ApiError(400, "This transaction has already been reversed.");
-      }
 
-      await tx
-        .update(transactions)
-        .set({ status: "reversed" })
-        .where(
-          and(
-            eq(transactions.id, original.id),
-            eq(transactions.tenantId, ctx.tenantId),
-          ),
-        );
-
-      const reversalEntryNumber = `REV-${generateSecureToken(4).toUpperCase()}`;
-      const [reversal] = await tx
-        .insert(transactions)
-        .values({
-          tenantId: ctx.tenantId,
-          entryNumber: reversalEntryNumber,
-          type: "reversal",
-          direction: original.direction === "credit" ? "debit" : "credit",
-          category: original.category,
-          amountCents: original.amountCents,
-          paymentMethod: original.paymentMethod,
-          transactionDate: new Date().toISOString().slice(0, 10),
-          description: `Reversal of ${original.entryNumber}: ${sanitizeText(body.reason)}`,
-          status: "reversed",
-          projectId: original.projectId,
-          reversalOfId: original.id,
-          actorName: ctx.user.fullName,
-          createdByUserId: ctx.user.id,
-        })
-        .returning();
-
-      await recordAuditLog(
-        {
-          tenantId: ctx.tenantId,
-          userId: ctx.user.id,
-          actorName: ctx.user.fullName,
-          action: "ledger.entry_reversed",
-          module: "finance",
-          entityType: "transaction",
-          entityId: original.id,
-          summary: `Reversed ${original.entryNumber} via ${reversalEntryNumber} — Reason: ${sanitizeText(
-            body.reason,
-          )}`,
-          ipAddress: ctx.ipAddress,
-        },
-        tx,
-      );
-
-      return NextResponse.json({ originalId: original.id, reversal });
-    });
+        return NextResponse.json({ originalId: original.id, reversal });
+      },
+    );
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

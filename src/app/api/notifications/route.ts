@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { notificationAudience, unreadBy } from "@/lib/notifications";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
@@ -7,7 +8,7 @@ import { db } from "@/db";
 import { notifications } from "@/db/schema";
 import { handleApiError, requireAuth } from "@/lib/auth";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request);
 
@@ -30,14 +31,14 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const patchNotifSchema = z.object({
   id: z.number().int().positive().optional(),
   markAllRead: z.boolean().optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = patchNotifSchema.parse(await readJson(request));
@@ -53,4 +54,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

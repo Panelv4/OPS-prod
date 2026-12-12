@@ -10,6 +10,7 @@ import {
   type WorkflowCondition,
 } from "@/db/schema";
 import { createNotification, recordAuditLog } from "@/lib/audit";
+import { currentTenantScope, withTenantScope } from "@/db/tenant-context";
 
 export const WORKFLOW_TRIGGERS = [
   { id: "lead.created", label: "When a new lead is created" },
@@ -264,112 +265,117 @@ export async function dispatchWorkflowEvent(
 }
 
 /** Exactly one database step per transaction. Row lock + savepoint make retries of local effects atomic. */
-export async function advanceWorkflow() {
-  return db.transaction(async (tx) => {
-    const [job] = await tx
-      .select()
-      .from(workflowExecutions)
-      .where(
-        and(
-          inArray(workflowExecutions.status, ["queued", "scheduled"]),
-          lte(workflowExecutions.runAfter, new Date()),
-        ),
-      )
-      .orderBy(workflowExecutions.runAfter, workflowExecutions.id)
-      .limit(1)
-      .for("update", { skipLocked: true });
-    if (!job) return false;
-    const where = and(
-      eq(workflowExecutions.id, job.id),
-      eq(workflowExecutions.tenantId, job.tenantId),
-    );
-    const [wf] = await tx
-      .select()
-      .from(workflows)
-      .where(
-        and(
-          eq(workflows.id, job.workflowId),
-          eq(workflows.tenantId, job.tenantId),
-        ),
-      )
-      .for("share");
-    if (!wf || !wf.isEnabled || wf.approvalStatus !== "approved") {
-      await tx
-        .update(workflowExecutions)
-        .set({ status: "canceled", completedAt: new Date() })
-        .where(where);
-      return true;
-    }
-    try {
-      await tx.transaction(async (step) => {
-        const action = wf.actions[job.nextStep];
-        const now = new Date();
-        const result = action
-          ? await executeSingleAction(
-              {
-                tenantId: job.tenantId,
-                workflowName: wf.name,
-                action,
-                payload: job.triggerPayload,
-              },
-              step,
-            )
-          : null;
-        const next = job.nextStep + 1;
-        const status = result?.haltedForApproval
-          ? "awaiting_approval"
-          : action?.type === "delay"
-            ? "scheduled"
-            : next >= wf.actions.length
-              ? "completed"
-              : "queued";
-        const runAfter =
-          action?.type === "delay"
-            ? new Date(now.getTime() + (action.delayMinutes ?? 15) * 60_000)
-            : now;
-        const logs = action
-          ? [
-              ...job.stepLogs,
-              {
-                step: action.type,
-                status,
-                detail: `Step ${next}`,
-                at: now.toISOString(),
-              },
-            ]
-          : job.stepLogs;
-        await step
+export async function advanceWorkflow(
+  tenantId = currentTenantScope().tenantId,
+) {
+  if (!tenantId) throw new Error("Workflow execution requires a tenant scope.");
+  return withTenantScope({ tenantId }, () =>
+    db.transaction(async (tx) => {
+      const [job] = await tx
+        .select()
+        .from(workflowExecutions)
+        .where(
+          and(
+            inArray(workflowExecutions.status, ["queued", "scheduled"]),
+            lte(workflowExecutions.runAfter, new Date()),
+          ),
+        )
+        .orderBy(workflowExecutions.runAfter, workflowExecutions.id)
+        .limit(1)
+        .for("update", { skipLocked: true });
+      if (!job) return false;
+      const where = and(
+        eq(workflowExecutions.id, job.id),
+        eq(workflowExecutions.tenantId, job.tenantId),
+      );
+      const [wf] = await tx
+        .select()
+        .from(workflows)
+        .where(
+          and(
+            eq(workflows.id, job.workflowId),
+            eq(workflows.tenantId, job.tenantId),
+          ),
+        )
+        .for("share");
+      if (!wf || !wf.isEnabled || wf.approvalStatus !== "approved") {
+        await tx
+          .update(workflowExecutions)
+          .set({ status: "canceled", completedAt: new Date() })
+          .where(where);
+        return true;
+      }
+      try {
+        await tx.transaction(async (step) => {
+          const action = wf.actions[job.nextStep];
+          const now = new Date();
+          const result = action
+            ? await executeSingleAction(
+                {
+                  tenantId: job.tenantId,
+                  workflowName: wf.name,
+                  action,
+                  payload: job.triggerPayload,
+                },
+                step,
+              )
+            : null;
+          const next = job.nextStep + 1;
+          const status = result?.haltedForApproval
+            ? "awaiting_approval"
+            : action?.type === "delay"
+              ? "scheduled"
+              : next >= wf.actions.length
+                ? "completed"
+                : "queued";
+          const runAfter =
+            action?.type === "delay"
+              ? new Date(now.getTime() + (action.delayMinutes ?? 15) * 60_000)
+              : now;
+          const logs = action
+            ? [
+                ...job.stepLogs,
+                {
+                  step: action.type,
+                  status,
+                  detail: `Step ${next}`,
+                  at: now.toISOString(),
+                },
+              ]
+            : job.stepLogs;
+          await step
+            .update(workflowExecutions)
+            .set({
+              status,
+              nextStep: next,
+              runAfter,
+              attemptCount: 0,
+              errorMessage: null,
+              stepLogs: logs,
+              completedAt: status === "completed" ? now : null,
+            })
+            .where(where);
+          if (status === "completed")
+            await step
+              .update(workflows)
+              .set({ runCount: sql`${workflows.runCount} + 1`, lastRunAt: now })
+              .where(eq(workflows.id, wf.id));
+        });
+      } catch {
+        const attempts = job.attemptCount + 1;
+        await tx
           .update(workflowExecutions)
           .set({
-            status,
-            nextStep: next,
-            runAfter,
-            attemptCount: 0,
-            errorMessage: null,
-            stepLogs: logs,
-            completedAt: status === "completed" ? now : null,
+            status: attempts > wf.retryLimit ? "failed" : "scheduled",
+            attemptCount: attempts,
+            runAfter: new Date(Date.now() + 2 ** attempts * 1000),
+            errorMessage: "Step failed. Inspect configuration before retrying.",
           })
           .where(where);
-        if (status === "completed")
-          await step
-            .update(workflows)
-            .set({ runCount: sql`${workflows.runCount} + 1`, lastRunAt: now })
-            .where(eq(workflows.id, wf.id));
-      });
-    } catch {
-      const attempts = job.attemptCount + 1;
-      await tx
-        .update(workflowExecutions)
-        .set({
-          status: attempts > wf.retryLimit ? "failed" : "scheduled",
-          attemptCount: attempts,
-          runAfter: new Date(Date.now() + 2 ** attempts * 1000),
-          errorMessage: "Step failed. Inspect configuration before retrying.",
-        })
-        .where(where);
-    }
-    return true;
-  });
+      }
+      return true;
+    }),
+  );
 }
 
 /**

@@ -24,6 +24,11 @@ GRANT SELECT, INSERT ON
   tenants, transactions, users, vendors, workflow_executions, workflows, workspace_activity,
   workspace_invitations, workspace_members, workspace_milestones
 TO opspilot_runtime;
+GRANT SELECT ON idempotency_keys TO opspilot_runtime;
+GRANT INSERT (tenant_id, key, operation, request_hash, created_by_user_id, expires_at)
+  ON idempotency_keys TO opspilot_runtime;
+GRANT UPDATE (response_status, response_body, completed_at)
+  ON idempotency_keys TO opspilot_runtime;
 GRANT UPDATE ON
   ai_messages, attendance_records, customers, documents, employees, invoices, leads,
   leave_requests, mail_jobs, payroll_runs, products, projects, purchase_order_items,
@@ -32,4 +37,7 @@ GRANT UPDATE ON
 TO opspilot_runtime;
 GRANT DELETE ON customers, documents, leads, mail_jobs, rate_windows, sessions, tasks, workflows TO opspilot_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_due_workflow_tenants() TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_claim_invitation(text, text) TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_cleanup_expired_idempotency() TO opspilot_runtime;
 COMMIT;

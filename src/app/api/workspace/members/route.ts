@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -26,7 +27,7 @@ const inviteSchema = z.object({
   role: roleEnum.default("employee"),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "workspace:users");
     const body = inviteSchema.parse(await readJson(request));
@@ -85,7 +86,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const updateMemberSchema = z.object({
   memberId: z.number().int().positive(),
@@ -93,7 +94,7 @@ const updateMemberSchema = z.object({
   status: z.enum(["active", "suspended"]).optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "workspace:users");
     const body = updateMemberSchema.parse(await readJson(request));
@@ -176,9 +177,9 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
-export async function DELETE(request: Request) {
+export const DELETE = withRequestScope(async function DELETE(request: Request) {
   try {
     const ctx = await requireAuth(request, "workspace:users");
     const url = new URL(request.url);
@@ -205,4 +206,4 @@ export async function DELETE(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

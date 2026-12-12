@@ -1,8 +1,9 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
 import { ApiError, handleApiError } from "@/lib/auth";
 import { readBytes } from "@/lib/http";
 import { reconcileBilling, stripeTest } from "@/lib/billing";
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const stripe = stripeTest();
     const bytes = await readBytes(request, 512 * 1024);
@@ -22,4 +23,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

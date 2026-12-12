@@ -6,6 +6,7 @@ import { tenants } from "../src/db/schema";
 import { advanceWorkflow, runScheduledSweep } from "../src/lib/automation";
 import { deliverMail, smtpTransport } from "../src/lib/mail-worker";
 import { validateRuntimeConfig } from "../src/lib/config";
+import { withTenantScope } from "../src/db/tenant-context";
 
 async function main() {
   validateRuntimeConfig();
@@ -31,6 +32,7 @@ async function main() {
         await db.execute(
           sql`delete from mail_jobs where finished_at < now() - interval '30 days'`,
         );
+        await db.execute(sql`select opspilot_cleanup_expired_idempotency()`);
         nextCleanup = Date.now() + 60000;
       }
       const today = new Date().toISOString().slice(0, 10);
@@ -45,14 +47,22 @@ async function main() {
           .limit(1)
           .for("update", { skipLocked: true });
         if (!row) return false;
-        await runScheduledSweep(row.id, null, tx);
+        await withTenantScope({ tenantId: row.id }, () =>
+          runScheduledSweep(row.id, null, tx),
+        );
         await tx
           .update(tenants)
           .set({ lastSweepDate: today })
           .where(eq(tenants.id, row.id));
         return true;
       });
-      const step = await advanceWorkflow();
+      const due = await db.execute(
+        sql`select tenant_id from opspilot_due_workflow_tenants()`,
+      );
+      let step = false;
+      for (const row of due.rows as { tenant_id: number }[]) {
+        step = (await advanceWorkflow(row.tenant_id)) || step;
+      }
       const sent =
         smtp &&
         (await deliverMail((msg) =>

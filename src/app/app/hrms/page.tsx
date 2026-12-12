@@ -257,6 +257,7 @@ export default function HrmsPage() {
     try {
       await apiFetch("/api/hrms", {
         method: "PATCH",
+        headers: { "Idempotency-Key": `payroll-payout:${payrollId}` },
         body: JSON.stringify({ action: "pay_payslip", payrollId }),
       });
       toast("Salary payment recorded in the ledger; no money was transferred");

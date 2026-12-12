@@ -1,7 +1,8 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { customers, leads } from "@/db/schema";
 import { ApiError, handleApiError, requireAuth } from "@/lib/auth";
@@ -22,7 +23,7 @@ const stageEnum = z.enum([
 
 const priorityEnum = z.enum(["low", "medium", "high", "urgent"]);
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:view");
     const url = new URL(request.url);
@@ -85,7 +86,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const createLeadSchema = z.object({
   title: z.string().min(2).max(160),
@@ -103,7 +104,7 @@ const createLeadSchema = z.object({
   notes: z.string().max(1000).optional(),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:write");
     const body = createLeadSchema.parse(await readJson(request));
@@ -179,7 +180,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const patchLeadSchema = z.object({
   id: z.number().int().positive(),
@@ -191,76 +192,153 @@ const patchLeadSchema = z.object({
   assignedName: z.string().max(100).optional(),
   notes: z.string().max(1000).optional(),
   convertToCustomer: z.boolean().optional(),
+  email: z.string().email().max(150).optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:write");
     const body = patchLeadSchema.parse(await readJson(request));
 
-    const [existing] = await db
-      .select()
-      .from(leads)
-      .where(and(eq(leads.id, body.id), eq(leads.tenantId, ctx.tenantId)))
-      .limit(1);
-    if (!existing) {
-      throw new ApiError(404, "Lead not found in this workspace.");
-    }
+    return await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(leads)
+        .where(and(eq(leads.id, body.id), eq(leads.tenantId, ctx.tenantId)))
+        .limit(1)
+        .for("update");
+      if (!existing) {
+        throw new ApiError(404, "Lead not found in this workspace.");
+      }
 
-    const updates: Partial<typeof leads.$inferInsert> = {
-      updatedAt: new Date(),
-    };
-    if (body.stage) updates.stage = body.stage;
-    if (body.priority) updates.priority = body.priority;
-    if (body.title) updates.title = sanitizeText(body.title);
-    if (body.estimatedValue !== undefined) {
-      updates.estimatedValueCents = toCents(body.estimatedValue);
-    }
-    if (body.followUpDate !== undefined)
-      updates.followUpDate = body.followUpDate || null;
-    if (body.assignedName !== undefined)
-      updates.assignedName = sanitizeText(body.assignedName);
-    if (body.notes !== undefined) updates.notes = sanitizeText(body.notes);
+      const updates: Partial<typeof leads.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (body.stage) updates.stage = body.stage;
+      if (body.priority) updates.priority = body.priority;
+      if (body.title) updates.title = sanitizeText(body.title);
+      if (body.email !== undefined)
+        updates.email = body.email.trim().toLowerCase();
+      if (body.estimatedValue !== undefined) {
+        updates.estimatedValueCents = toCents(body.estimatedValue);
+      }
+      if (body.followUpDate !== undefined)
+        updates.followUpDate = body.followUpDate || null;
+      if (body.assignedName !== undefined)
+        updates.assignedName = sanitizeText(body.assignedName);
+      if (body.notes !== undefined) updates.notes = sanitizeText(body.notes);
 
-    let convertedCustomer = null;
-    if (body.convertToCustomer && !existing.customerId) {
-      const [cust] = await db
-        .insert(customers)
-        .values({
-          tenantId: ctx.tenantId,
-          name: existing.contactName,
-          company: existing.company,
-          email:
-            existing.email ||
-            `${existing.contactName.toLowerCase().replace(/[^a-z0-9]/g, "")}@${existing.company
-              .toLowerCase()
-              .replace(/[^a-z0-9]/g, "")}.com`,
-          phone: existing.phone,
-          customerType: "business",
-          tags: ["Converted Lead"],
-          notes: existing.notes,
-          assignedUserId: ctx.user.id,
-          assignedName: existing.assignedName || ctx.user.fullName,
-        })
+      let convertedCustomer: typeof customers.$inferSelect | null = null;
+      let reusedCustomer = false;
+      let newlyConverted = false;
+      if (body.convertToCustomer) {
+        if (existing.customerId) {
+          const [linked] = await tx
+            .select()
+            .from(customers)
+            .where(
+              and(
+                eq(customers.id, existing.customerId),
+                eq(customers.tenantId, ctx.tenantId),
+              ),
+            )
+            .limit(1);
+          if (!linked)
+            throw new ApiError(409, "Linked customer is unavailable.");
+          convertedCustomer = linked;
+          reusedCustomer = true;
+        } else {
+          const email = (body.email || existing.email || "")
+            .trim()
+            .toLowerCase();
+          if (!z.string().email().safeParse(email).success) {
+            throw new ApiError(
+              400,
+              "A valid lead email is required before converting to a customer.",
+            );
+          }
+
+          // The case-insensitive tenant/email unique index arbitrates concurrent
+          // conversions of different leads for the same customer identity.
+          const [inserted] = await tx
+            .insert(customers)
+            .values({
+              tenantId: ctx.tenantId,
+              name: existing.contactName,
+              company: existing.company,
+              email,
+              phone: existing.phone,
+              customerType: "business",
+              tags: ["Converted Lead"],
+              notes: existing.notes,
+              assignedUserId: ctx.user.id,
+              assignedName: existing.assignedName || ctx.user.fullName,
+            })
+            .onConflictDoNothing()
+            .returning();
+          const [customer] = inserted
+            ? [inserted]
+            : await tx
+                .select()
+                .from(customers)
+                .where(
+                  and(
+                    eq(customers.tenantId, ctx.tenantId),
+                    sql`lower(${customers.email}) = ${email}`,
+                  ),
+                )
+                .limit(1)
+                .for("update");
+          if (!customer)
+            throw new ApiError(
+              409,
+              "Customer identity conflict; retry conversion.",
+            );
+
+          updates.email = email;
+          updates.customerId = customer.id;
+          updates.stage = "won";
+          convertedCustomer = customer;
+          reusedCustomer = !inserted;
+          newlyConverted = true;
+        }
+      }
+
+      const [updated] = await tx
+        .update(leads)
+        .set(updates)
+        .where(and(eq(leads.id, existing.id), eq(leads.tenantId, ctx.tenantId)))
         .returning();
-      updates.customerId = cust.id;
-      updates.stage = "won";
-      convertedCustomer = cust;
-    }
 
-    const [updated] = await db
-      .update(leads)
-      .set(updates)
-      .where(and(eq(leads.id, existing.id), eq(leads.tenantId, ctx.tenantId)))
-      .returning();
+      if (convertedCustomer && newlyConverted) {
+        await recordAuditLog(
+          {
+            tenantId: ctx.tenantId,
+            userId: ctx.user.id,
+            actorName: ctx.user.fullName,
+            action: "lead.converted",
+            module: "crm",
+            entityType: "lead",
+            entityId: existing.id,
+            summary: `Converted lead "${existing.title}" to customer #${convertedCustomer.id}`,
+            ipAddress: ctx.ipAddress,
+          },
+          tx,
+        );
+      }
 
-    return NextResponse.json({ lead: updated, convertedCustomer });
+      return NextResponse.json({
+        lead: updated,
+        convertedCustomer,
+        reusedCustomer,
+      });
+    });
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
-export async function DELETE(request: Request) {
+export const DELETE = withRequestScope(async function DELETE(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:write");
     const url = new URL(request.url);
@@ -275,4 +353,4 @@ export async function DELETE(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

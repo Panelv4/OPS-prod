@@ -1,3 +1,5 @@
+import { withRequestScope } from "@/db/tenant-context";
+import { claimWorkspaceInvitation } from "@/lib/invitations";
 import { checkCapacity } from "@/lib/entitlements";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
@@ -34,8 +36,9 @@ import {
   sha256,
 } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
+import { withTenantScope } from "@/db/tenant-context";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request);
 
@@ -129,7 +132,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const patchWorkspaceSchema = z.object({
   action: z
@@ -173,54 +176,47 @@ const patchWorkspaceSchema = z.object({
     .optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = patchWorkspaceSchema.parse(await readJson(request));
 
     if (body.action === "accept_invitation") {
       return await db.transaction(async (tx) => {
-        const [invite] = await tx
-          .update(workspaceInvitations)
-          .set({ status: "accepted" })
-          .where(
-            and(
-              eq(workspaceInvitations.email, ctx.user.email),
-              eq(
-                workspaceInvitations.tokenHash,
-                sha256(body.inviteCode?.trim() || ""),
-              ),
-              eq(workspaceInvitations.status, "pending"),
-              gt(workspaceInvitations.expiresAt, new Date()),
-            ),
-          )
-          .returning();
-        if (!invite) throw new ApiError(400, "Invitation invalid or expired.");
-        await checkCapacity(tx, invite.tenantId, "seat");
-        await tx
-          .insert(workspaceMembers)
-          .values({
-            tenantId: invite.tenantId,
-            userId: ctx.user.id,
-            role: invite.role,
-            title: invite.role.replace("_", " "),
-          });
-        await recordAuditLog(
-          {
-            tenantId: invite.tenantId,
-            userId: ctx.user.id,
-            actorName: ctx.user.fullName,
-            action: "member.joined",
-            module: "workspace",
-            entityType: "member",
-            summary: "",
-          },
+        const invite = await claimWorkspaceInvitation(
           tx,
+          ctx.user.email,
+          body.inviteCode || "",
         );
-        await tx.delete(sessions).where(eq(sessions.id, ctx.sessionId));
-        const session = await createSession(
-          { userId: ctx.user.id, tenantId: invite.tenantId, request },
-          tx,
+        if (!invite) throw new ApiError(400, "Invitation invalid or expired.");
+        const session = await withTenantScope(
+          { tenantId: invite.tenantId, userId: ctx.user.id },
+          async () => {
+            await checkCapacity(tx, invite.tenantId, "seat");
+            await tx.insert(workspaceMembers).values({
+              tenantId: invite.tenantId,
+              userId: ctx.user.id,
+              role: invite.role,
+              title: invite.role.replace("_", " "),
+            });
+            await recordAuditLog(
+              {
+                tenantId: invite.tenantId,
+                userId: ctx.user.id,
+                actorName: ctx.user.fullName,
+                action: "member.joined",
+                module: "workspace",
+                entityType: "member",
+                summary: "",
+              },
+              tx,
+            );
+            await tx.delete(sessions).where(eq(sessions.id, ctx.sessionId));
+            return createSession(
+              { userId: ctx.user.id, tenantId: invite.tenantId, request },
+              tx,
+            );
+          },
         );
         const res = NextResponse.json({
           ok: true,
@@ -287,32 +283,36 @@ export async function PATCH(request: Request) {
           })
           .returning();
 
-        await tx.insert(workspaceMembers).values({
-          tenantId: newTenant.id,
-          userId: ctx.user.id,
-          role: "owner",
-          title: "Workspace Owner",
-        });
-
-        await tx.delete(sessions).where(eq(sessions.id, ctx.sessionId));
-        const next = await createSession(
-          { userId: ctx.user.id, tenantId: newTenant.id, request },
-          tx,
-        );
-
-        await recordAuditLog(
-          {
-            tenantId: newTenant.id,
-            userId: ctx.user.id,
-            actorName: ctx.user.fullName,
-            action: "workspace.created",
-            module: "workspace",
-            entityType: "tenant",
-            entityId: newTenant.id,
-            summary: `Created isolated workspace "${newTenant.name}"`,
-            ipAddress: ctx.ipAddress,
+        const next = await withTenantScope(
+          { tenantId: newTenant.id, userId: ctx.user.id },
+          async () => {
+            await tx.insert(workspaceMembers).values({
+              tenantId: newTenant.id,
+              userId: ctx.user.id,
+              role: "owner",
+              title: "Workspace Owner",
+            });
+            await tx.delete(sessions).where(eq(sessions.id, ctx.sessionId));
+            const createdSession = await createSession(
+              { userId: ctx.user.id, tenantId: newTenant.id, request },
+              tx,
+            );
+            await recordAuditLog(
+              {
+                tenantId: newTenant.id,
+                userId: ctx.user.id,
+                actorName: ctx.user.fullName,
+                action: "workspace.created",
+                module: "workspace",
+                entityType: "tenant",
+                entityId: newTenant.id,
+                summary: "",
+                ipAddress: ctx.ipAddress,
+              },
+              tx,
+            );
+            return createdSession;
           },
-          tx,
         );
 
         const res = NextResponse.json(
@@ -471,4 +471,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { checkCapacity } from "@/lib/entitlements";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
@@ -10,7 +11,7 @@ import { canAccessDocument } from "@/lib/permissions";
 import { sanitizeText, validateUploadFile } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "documents:view");
     const tId = ctx.tenantId;
@@ -127,7 +128,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const uploadDocSchema = z.object({
   action: z.enum(["create", "new_version"]).default("create"),
@@ -158,7 +159,7 @@ const uploadDocSchema = z.object({
   changeNote: z.string().max(240).optional(),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "documents:write");
     const body = uploadDocSchema.parse(
@@ -333,9 +334,9 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
-export async function DELETE(request: Request) {
+export const DELETE = withRequestScope(async function DELETE(request: Request) {
   try {
     const ctx = await requireAuth(request, "documents:write");
     const url = new URL(request.url);
@@ -378,4 +379,4 @@ export async function DELETE(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

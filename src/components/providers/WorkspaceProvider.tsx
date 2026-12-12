@@ -21,6 +21,10 @@ import {
   getClientCsrfToken,
   saveClientSession,
 } from "@/lib/client-session";
+import {
+  isFinancialMutation,
+  newClientIdempotencyKey,
+} from "@/lib/client-idempotency";
 
 export interface SessionTenant {
   id: number;
@@ -149,12 +153,33 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       if (csrf) {
         headers.set("x-csrf-token", csrf);
       }
-      const res = await fetch(url, {
-        ...init,
-        credentials: "include",
-        headers,
-        cache: "no-store",
-      });
+      const retryable =
+        (headers.has("Idempotency-Key") || isFinancialMutation(url, init)) &&
+        (typeof init?.body === "string" || !init?.body);
+      if (isFinancialMutation(url, init) && !headers.has("Idempotency-Key")) {
+        headers.set("Idempotency-Key", newClientIdempotencyKey());
+      }
+
+      let res: Response | null = null;
+      for (let attempt = 0; attempt < (retryable ? 2 : 1); attempt += 1) {
+        try {
+          res = await fetch(url, {
+            ...init,
+            credentials: "include",
+            headers,
+            cache: "no-store",
+          });
+          if (res.status < 500 || attempt === 1 || !retryable) break;
+          await res.arrayBuffer().catch(() => undefined);
+        } catch (error) {
+          if (attempt === 1 || !retryable) throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (!res)
+        throw new Error(
+          "Network request failed; retry with the same operation.",
+        );
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (res.status === 401) {

@@ -1,21 +1,25 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   attendanceRecords,
   auditLogs,
   milestones,
-  customers,
   employees,
-  invoices,
   leads,
   products,
   projects,
   tasks,
-  transactions,
 } from "@/db/schema";
 import { handleApiError, requireAuth } from "@/lib/auth";
-import { DEFAULT_DASHBOARD_WIDGETS } from "@/lib/permissions";
+import { DEFAULT_DASHBOARD_WIDGETS, canViewPayroll } from "@/lib/permissions";
+import {
+  getCashTotals,
+  getCategoryTotals,
+  getMonthlyCash,
+  getOpenInvoiceStats,
+} from "@/lib/report-queries";
 
 const STAGE_ORDER = [
   "new",
@@ -47,278 +51,300 @@ function formatMonthShort(ym: string): string {
   });
 }
 
-export async function GET(request: Request) {
+function firstDayAfterMonth(ym: string): string {
+  const [year, month] = ym.split("-").map(Number);
+  return new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+}
+
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "dashboard:view");
     const tId = ctx.tenantId;
     const today = new Date().toISOString().slice(0, 10);
     const months = getLastSixMonths();
+    const currentYm = months[months.length - 1];
+    const payrollExcluded = !canViewPayroll(ctx.permissions);
+    const acquisitionStart = `${months[0]}-01`;
+    const acquisitionEnd = firstDayAfterMonth(currentYm);
+    const lowStockLimit = 25;
 
     const [
-      txRows,
-      invRows,
-      custRows,
-      leadRows,
-      empRows,
-      attRows,
-      taskRows,
-      projRows,
-      prodRows,
+      cashTotals,
+      monthlyCash,
+      expenseCategoryRows,
+      invoiceStats,
+      customerStatsResult,
+      customerMonthlyResult,
+      leadStageRows,
+      employeeCountRows,
+      attendanceCountRows,
+      taskCountRows,
+      projectStatRows,
+      lowStockRows,
       activityRows,
+      setup,
     ] = await Promise.all([
       ctx.permissions.has("finance:view")
+        ? getCashTotals(tId, payrollExcluded)
+        : Promise.resolve({ incomeCents: 0, expenseCents: 0 }),
+      ctx.permissions.has("finance:view")
+        ? getMonthlyCash(tId, payrollExcluded, {
+            firstMonth: months[0],
+            lastMonth: currentYm,
+          })
+        : Promise.resolve([]),
+      ctx.permissions.has("finance:view")
+        ? getCategoryTotals(tId, payrollExcluded, "debit", {
+            limit: 12,
+            includeOther: true,
+          })
+        : Promise.resolve([]),
+      ctx.permissions.has("sales:view")
+        ? getOpenInvoiceStats(tId, today, true)
+        : Promise.resolve({
+            count: 0,
+            balanceCents: 0,
+            overdueCount: 0,
+            overdueCents: 0,
+          }),
+      ctx.permissions.has("crm:view")
+        ? db.execute(sql`
+            select count(*)::int as total,
+              count(*) filter (where created_at < ${acquisitionStart}::timestamp)::int as before_start
+            from customers where tenant_id = ${tId}
+          `)
+        : Promise.resolve({ rows: [{ total: 0, before_start: 0 }] }),
+      ctx.permissions.has("crm:view")
+        ? db.execute(sql`
+            select to_char(created_at, 'YYYY-MM') as month, count(*)::int as count
+            from customers
+            where tenant_id = ${tId}
+              and created_at >= ${acquisitionStart}::timestamp
+              and created_at < ${acquisitionEnd}::timestamp
+            group by 1 order by 1
+          `)
+        : Promise.resolve({ rows: [] }),
+      ctx.permissions.has("crm:view")
         ? db
-            .select()
-            .from(transactions)
+            .select({
+              stage: leads.stage,
+              count: sql<number>`count(*)::int`,
+              valueCents: sql<string>`coalesce(sum(${leads.estimatedValueCents}), 0)::text`,
+            })
+            .from(leads)
+            .where(eq(leads.tenantId, tId))
+            .groupBy(leads.stage)
+        : Promise.resolve([]),
+      ctx.permissions.has("hrms:view")
+        ? db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(employees)
             .where(
               and(
-                eq(transactions.tenantId, tId),
-                eq(transactions.status, "posted"),
+                eq(employees.tenantId, tId),
+                eq(employees.employmentStatus, "active"),
               ),
             )
-        : [],
-      ctx.permissions.has("sales:view")
-        ? db.select().from(invoices).where(eq(invoices.tenantId, tId))
-        : [],
-      ctx.permissions.has("crm:view")
-        ? db.select().from(customers).where(eq(customers.tenantId, tId))
-        : [],
-      ctx.permissions.has("crm:view")
-        ? db.select().from(leads).where(eq(leads.tenantId, tId))
-        : [],
-      ctx.permissions.has("hrms:view")
-        ? db.select().from(employees).where(eq(employees.tenantId, tId))
-        : [],
+        : Promise.resolve([]),
       ctx.permissions.has("hrms:view")
         ? db
-            .select()
+            .select({ count: sql<number>`count(*)::int` })
             .from(attendanceRecords)
             .where(
               and(
                 eq(attendanceRecords.tenantId, tId),
                 eq(attendanceRecords.date, today),
+                inArray(attendanceRecords.status, [
+                  "present",
+                  "remote",
+                  "late",
+                ]),
               ),
             )
-        : [],
+        : Promise.resolve([]),
       ctx.permissions.has("projects:view")
-        ? db.select().from(tasks).where(eq(tasks.tenantId, tId))
-        : [],
+        ? db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(tasks)
+            .where(and(eq(tasks.tenantId, tId), ne(tasks.status, "done")))
+        : Promise.resolve([]),
       ctx.permissions.has("projects:view")
-        ? db.select().from(projects).where(eq(projects.tenantId, tId))
-        : [],
+        ? db
+            .select({
+              active: sql<number>`count(*) filter (where status in ('active', 'delayed'))::int`,
+              delayed: sql<number>`count(*) filter (where status = 'delayed')::int`,
+            })
+            .from(projects)
+            .where(eq(projects.tenantId, tId))
+        : Promise.resolve([]),
       ctx.permissions.has("inventory:view")
         ? db
-            .select()
+            .select({
+              id: products.id,
+              sku: products.sku,
+              name: products.name,
+              stockQuantity: products.stockQuantity,
+              reorderLevel: products.reorderLevel,
+              category: products.category,
+              total: sql<number>`count(*) over ()::int`,
+            })
             .from(products)
             .where(
-              and(eq(products.tenantId, tId), eq(products.status, "active")),
+              and(
+                eq(products.tenantId, tId),
+                eq(products.status, "active"),
+                eq(products.itemType, "product"),
+                lte(products.stockQuantity, products.reorderLevel),
+              ),
             )
-        : [],
+            .orderBy(
+              sql`(${products.stockQuantity} - ${products.reorderLevel}) asc`,
+              products.id,
+            )
+            .limit(lowStockLimit)
+        : Promise.resolve([]),
       ctx.permissions.has("workspace:audit")
         ? db
             .select()
             .from(auditLogs)
             .where(eq(auditLogs.tenantId, tId))
-            .orderBy(desc(auditLogs.createdAt))
+            .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
             .limit(10)
-        : [],
+        : Promise.resolve([]),
+      ctx.role === "owner"
+        ? db
+            .select({ step: milestones.step })
+            .from(milestones)
+            .where(eq(milestones.tenantId, tId))
+        : Promise.resolve([]),
     ]);
 
-    // Financial KPIs & Monthly Trend
-    let revenueCents = 0;
-    let expenseCents = 0;
-    const monthBuckets = new Map<
-      string,
-      { revenue: number; expenses: number }
-    >();
-    for (const m of months) {
-      monthBuckets.set(m, { revenue: 0, expenses: 0 });
-    }
-    const expenseByCategory = new Map<string, number>();
-
-    for (const tx of txRows) {
-      const ym = tx.transactionDate.slice(0, 7);
-      const bucket = monthBuckets.get(ym);
-      if (tx.direction === "credit") {
-        revenueCents += tx.amountCents;
-        if (bucket) bucket.revenue += tx.amountCents;
-      } else {
-        expenseCents += tx.amountCents;
-        if (bucket) bucket.expenses += tx.amountCents;
-        expenseByCategory.set(
-          tx.category,
-          (expenseByCategory.get(tx.category) || 0) + tx.amountCents,
-        );
-      }
-    }
-
-    const profitCents = revenueCents - expenseCents;
-    const currentYm = months[months.length - 1];
+    const monthBuckets = new Map(monthlyCash.map((row) => [row.month, row]));
     const currentBucket = monthBuckets.get(currentYm) || {
-      revenue: 0,
-      expenses: 0,
+      incomeCents: 0,
+      expenseCents: 0,
     };
-
-    const outstandingInvoices = invRows.filter(
-      (i) =>
-        i.docType === "invoice" &&
-        i.status !== "cancelled" &&
-        i.status !== "paid" &&
-        i.balanceCents > 0,
-    );
-    const outstandingCents = outstandingInvoices.reduce(
-      (s, i) => s + i.balanceCents,
-      0,
-    );
-    const overdueCount = outstandingInvoices.filter(
-      (i) => i.status === "overdue" || i.dueDate < today,
-    ).length;
-
-    // CRM & Ops metrics
-    const newLeadsCount = leadRows.filter((l) => l.stage === "new").length;
-    const activeDeals = leadRows.filter(
-      (l) => l.stage !== "won" && l.stage !== "lost",
-    );
-    const activeDealsValueCents = activeDeals.reduce(
-      (s, l) => s + l.estimatedValueCents,
-      0,
-    );
-    const wonLeadsCount = leadRows.filter((l) => l.stage === "won").length;
-    const conversionRatePct =
-      leadRows.length > 0
-        ? Math.round((wonLeadsCount / leadRows.length) * 100)
-        : 0;
-
-    const activeEmployees = empRows.filter(
-      (e) => e.employmentStatus === "active",
-    );
-    const presentToday = attRows.filter(
-      (a) =>
-        a.status === "present" || a.status === "remote" || a.status === "late",
-    ).length;
-
-    const pendingTasks = taskRows.filter((t) => t.status !== "done");
-    const activeProjects = projRows.filter(
-      (p) => p.status === "active" || p.status === "delayed",
-    );
-    const delayedProjectsCount = projRows.filter(
-      (p) => p.status === "delayed",
-    ).length;
-
-    const lowStockItems = prodRows
-      .filter(
-        (p) => p.itemType === "product" && p.stockQuantity <= p.reorderLevel,
-      )
-      .map((p) => ({
-        id: p.id,
-        sku: p.sku,
-        name: p.name,
-        stockQuantity: p.stockQuantity,
-        reorderLevel: p.reorderLevel,
-        category: p.category,
-      }));
-
-    // Chart 1: Revenue, Expense & Profit trends (major currency units for charts)
-    const financialTrends = months.map((m) => {
-      const b = monthBuckets.get(m) || { revenue: 0, expenses: 0 };
-      const rev = Math.round(b.revenue / 100);
-      const exp = Math.round(b.expenses / 100);
+    const revenueCents = cashTotals.incomeCents;
+    const expenseCents = cashTotals.expenseCents;
+    const financialTrends = months.map((month) => {
+      const bucket = monthBuckets.get(month);
+      const revenue = Math.round((bucket?.incomeCents || 0) / 100);
+      const expenses = Math.round((bucket?.expenseCents || 0) / 100);
       return {
-        month: formatMonthShort(m),
-        revenue: rev,
-        expenses: exp,
-        profit: rev - exp,
+        month: formatMonthShort(month),
+        revenue,
+        expenses,
+        profit: revenue - expenses,
       };
     });
 
-    // Chart 2: Sales Pipeline & Conversion
+    const byStage = new Map(leadStageRows.map((row) => [row.stage, row]));
+    const totalLeads = leadStageRows.reduce((sum, row) => sum + row.count, 0);
+    const wonLeadsCount = byStage.get("won")?.count || 0;
+    const activeStageRows = leadStageRows.filter(
+      (row) => row.stage !== "won" && row.stage !== "lost",
+    );
+    const activeDealsCount = activeStageRows.reduce(
+      (sum, row) => sum + row.count,
+      0,
+    );
+    const activeDealsValueCents = activeStageRows.reduce(
+      (sum, row) => sum + Number(row.valueCents),
+      0,
+    );
     const salesConversion = STAGE_ORDER.map((stage) => {
-      const matching = leadRows.filter((l) => l.stage === stage);
+      const row = byStage.get(stage);
       return {
         stage: stage.charAt(0).toUpperCase() + stage.slice(1),
-        count: matching.length,
-        value: Math.round(
-          matching.reduce((s, l) => s + l.estimatedValueCents, 0) / 100,
-        ),
+        count: row?.count || 0,
+        value: Math.round(Number(row?.valueCents || 0) / 100),
       };
     });
 
-    // Chart 3: Expense categories
-    const expenseCategories = Array.from(expenseByCategory.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([category, cents]) => ({
-        category,
-        amount: Math.round(cents / 100),
-        amountCents: cents,
-      }));
-
-    // Chart 4: Customer & Lead acquisition by month
-    const customerAcquisition = months.map((m, idx) => {
-      const newCustInMonth = custRows.filter(
-        (c) => c.createdAt.toISOString().slice(0, 7) === m,
-      ).length;
-      const cumulative = custRows.filter(
-        (c) => c.createdAt.toISOString().slice(0, 7) <= m,
-      ).length;
+    const customerStats = customerStatsResult.rows[0] || {
+      total: 0,
+      before_start: 0,
+    };
+    const newCustomersByMonth = new Map(
+      customerMonthlyResult.rows.map((row) => [
+        String(row.month),
+        Number(row.count),
+      ]),
+    );
+    let cumulativeCustomers = Number(customerStats.before_start);
+    const customerAcquisition = months.map((month, index) => {
+      const newCustomers = newCustomersByMonth.get(month) || 0;
+      cumulativeCustomers += newCustomers;
       return {
-        month: formatMonthShort(m),
-        customers: cumulative,
-        newCustomers: newCustInMonth,
-        activeAccounts: Math.max(
-          cumulative,
-          idx === months.length - 1 ? custRows.length : 0,
-        ),
+        month: formatMonthShort(month),
+        customers: cumulativeCustomers,
+        newCustomers,
+        activeAccounts:
+          index === months.length - 1
+            ? Math.max(cumulativeCustomers, Number(customerStats.total))
+            : cumulativeCustomers,
       };
     });
 
+    const lowStockItems = lowStockRows.map(
+      ({ total: _total, ...product }) => product,
+    );
+    const lowStockTotal = lowStockRows[0]?.total || 0;
     const widgets =
       Array.isArray(ctx.tenant.dashboardWidgets) &&
       ctx.tenant.dashboardWidgets.length > 0
         ? ctx.tenant.dashboardWidgets
         : DEFAULT_DASHBOARD_WIDGETS;
 
-    const setup =
-      ctx.role === "owner"
-        ? await db
-            .select({ step: milestones.step })
-            .from(milestones)
-            .where(eq(milestones.tenantId, tId))
-        : [];
     return NextResponse.json({
-      setup: setup.map((r) => r.step),
+      setup: setup.map((row) => row.step),
       currency: ctx.tenant.currency,
+      payrollExcluded: ctx.permissions.has("finance:view") && payrollExcluded,
       kpis: {
         revenueCents,
-        monthRevenueCents: currentBucket.revenue,
+        monthRevenueCents: currentBucket.incomeCents,
         expenseCents,
-        monthExpenseCents: currentBucket.expenses,
-        profitCents,
-        monthProfitCents: currentBucket.revenue - currentBucket.expenses,
-        outstandingCents,
-        overdueInvoicesCount: overdueCount,
-        customersCount: custRows.length,
-        newLeadsCount,
-        activeDealsCount: activeDeals.length,
+        monthExpenseCents: currentBucket.expenseCents,
+        profitCents: revenueCents - expenseCents,
+        monthProfitCents:
+          currentBucket.incomeCents - currentBucket.expenseCents,
+        outstandingCents: invoiceStats.balanceCents,
+        overdueInvoicesCount: invoiceStats.overdueCount,
+        customersCount: Number(customerStats.total),
+        newLeadsCount: byStage.get("new")?.count || 0,
+        activeDealsCount,
         activeDealsValueCents,
-        conversionRatePct,
-        employeesCount: activeEmployees.length,
-        attendancePresentToday: presentToday,
-        pendingTasksCount: pendingTasks.length,
-        activeProjectsCount: activeProjects.length,
-        delayedProjectsCount,
-        inventoryAlertsCount: lowStockItems.length,
+        conversionRatePct: totalLeads
+          ? Math.round((wonLeadsCount / totalLeads) * 100)
+          : 0,
+        employeesCount: employeeCountRows[0]?.count || 0,
+        attendancePresentToday: attendanceCountRows[0]?.count || 0,
+        pendingTasksCount: taskCountRows[0]?.count || 0,
+        activeProjectsCount: projectStatRows[0]?.active || 0,
+        delayedProjectsCount: projectStatRows[0]?.delayed || 0,
+        inventoryAlertsCount: lowStockTotal,
       },
       charts: {
         financialTrends,
         salesConversion,
-        expenseCategories,
+        expenseCategories: expenseCategoryRows.map((row) => ({
+          category: row.category,
+          amount: Math.round(row.amountCents / 100),
+          amountCents: row.amountCents,
+        })),
         customerAcquisition,
       },
       lowStockItems,
+      lowStockSummary: {
+        total: lowStockTotal,
+        returned: lowStockItems.length,
+        limit: lowStockLimit,
+        truncated: lowStockItems.length < lowStockTotal,
+      },
       recentActivities: activityRows,
       widgets,
     });
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

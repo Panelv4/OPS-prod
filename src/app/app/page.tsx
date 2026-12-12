@@ -39,6 +39,7 @@ import type { DashboardWidgetConfig } from "@/db/schema";
 interface DashboardPayload {
   setup: string[];
   currency: string;
+  payrollExcluded: boolean;
   kpis: {
     revenueCents: number;
     monthRevenueCents: number;
@@ -242,6 +243,15 @@ export default function DashboardPage() {
         }
       />
 
+      {data.payrollExcluded && (
+        <div
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100"
+          role="status"
+        >
+          Financial KPIs and charts exclude confidential payroll because your
+          role does not include payroll access.
+        </div>
+      )}
       {session?.role === "owner" && data.setup.length < 4 && (
         <section className="op-card p-5 space-y-3" aria-label="Workspace setup">
           <h2 className="font-semibold">

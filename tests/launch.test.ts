@@ -33,6 +33,7 @@ import { resolveUserPermissions } from "../src/lib/permissions";
 import { assertPrivateFixture } from "./fixture-mail";
 import { calculateInvoiceTotals, toCents } from "../src/lib/finance";
 import { checkCapacity } from "../src/lib/entitlements";
+import { withTenantScope } from "../src/db/tenant-context";
 
 const tag = randomUUID();
 let tenantId: number;
@@ -44,11 +45,13 @@ before(async () => {
     .returning();
   tenantId = t.id;
 });
+const tenantTest = (name: string, fn: () => Promise<void> | void) =>
+  test(name, () => withTenantScope({ tenantId }, fn));
 after(async () => {
   await pool.end();
 });
 
-test("Runtime controls: no fallback key, empty permissions stay empty, unsafe units rejected", async () => {
+tenantTest("Runtime controls: no fallback key, empty permissions stay empty, unsafe units rejected", async () => {
   const previous = process.env.OPSPILOT_SECRET_KEY;
   try {
     delete process.env.OPSPILOT_SECRET_KEY;
@@ -121,7 +124,7 @@ test("Runtime controls: no fallback key, empty permissions stay empty, unsafe un
   );
 });
 
-test("Worker: durable delay, idempotent event, approval checkpoint and concurrent claims", async () => {
+tenantTest("Worker: durable delay, idempotent event, approval checkpoint and concurrent claims", async () => {
   const [wf] = await db
     .insert(workflows)
     .values({
@@ -187,7 +190,7 @@ test("Worker: durable delay, idempotent event, approval checkpoint and concurren
   assert.equal(await taskCount(), 1);
 });
 
-test("Worker restart: failed step survives two one-shot worker processes and reaches the dead letter state", async () => {
+tenantTest("Worker restart: failed step survives two one-shot worker processes and reaches the dead letter state", async () => {
   const [wf] = await db
     .insert(workflows)
     .values({
@@ -243,7 +246,7 @@ test("Worker restart: failed step survives two one-shot worker processes and rea
   assert.equal((await get()).attemptCount, 2);
 });
 
-test("Mail worker: real loopback SMTP, scrubbed delivery log, retry and terminal failure", async () => {
+tenantTest("Mail worker: real loopback SMTP, scrubbed delivery log, retry and terminal failure", async () => {
   const server = new SMTPServer({
     authOptional: true,
     disabledCommands: ["AUTH", "STARTTLS"],
@@ -308,7 +311,7 @@ test("Mail worker: real loopback SMTP, scrubbed delivery log, retry and terminal
   }
 });
 
-test("Stripe boundary: live config refused, raw webhook accepts only a valid test signature", async () => {
+tenantTest("Stripe boundary: live config refused, raw webhook accepts only a valid test signature", async () => {
   process.env.BILLING_MODE = "stripe_test";
   process.env.STRIPE_SECRET_KEY = "sk_live_not_a_key";
   assert.throws(stripeTest);
@@ -352,7 +355,7 @@ test("Stripe boundary: live config refused, raw webhook accepts only a valid tes
   assert.equal((await deliver(raw + " ")).status, 400);
 });
 
-test("Settlement reconciliation: trusted customer, price, receipt, replay, refund, arrears, renewal, cancellation", async () => {
+tenantTest("Settlement reconciliation: trusted customer, price, receipt, replay, refund, arrears, renewal, cancellation", async () => {
   const customer = `cus_fixture_${tag}`,
     sub = "sub_fixture",
     price = "price_fixture_growth";

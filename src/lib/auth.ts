@@ -27,6 +27,11 @@ import {
   type Permission,
 } from "@/lib/permissions";
 import { trackTenantApiCall } from "@/lib/audit";
+import {
+  bindTenantScope,
+  clearBoundTenantScope,
+  withTenantScope,
+} from "@/db/tenant-context";
 
 export const SESSION_COOKIE_NAME = "opspilot_session";
 const SESSION_TTL_DAYS = 14;
@@ -138,6 +143,7 @@ export function clearSessionCookie(
 export async function getAuthContext(
   request?: Request,
 ): Promise<AuthContext | null> {
+  clearBoundTenantScope();
   let rawToken: string | null = null;
   if (request) {
     rawToken = parseSessionTokenFromRequest(request);
@@ -165,6 +171,9 @@ export async function getAuthContext(
     .limit(1);
   if (!userRow || isReservedDemoEmail(userRow.email)) return null;
 
+  // The opaque session authenticates the user before tenant membership is
+  // checked. User-only binding permits self membership reads, never writes.
+  bindTenantScope(null, userRow.id);
   const [memberRow] = await db
     .select()
     .from(workspaceMembers)
@@ -192,6 +201,7 @@ export async function getAuthContext(
   });
 
   const plan = effectivePlan(tenantRow);
+  bindTenantScope(tenantRow.id, userRow.id);
   return {
     user: {
       id: userRow.id,
@@ -262,9 +272,11 @@ export async function requireAuth(
       "Too many workspace requests. Please wait a minute.",
     );
   // Non-blocking tenant usage telemetry
-  trackTenantApiCall(
-    ctx.tenantId,
-    new URL(request.url).pathname.split("/")[2],
+  withTenantScope({ tenantId: ctx.tenantId, userId: ctx.user.id }, () =>
+    trackTenantApiCall(
+      ctx.tenantId,
+      new URL(request.url).pathname.split("/")[2],
+    ),
   ).catch(() => undefined);
 
   return ctx;

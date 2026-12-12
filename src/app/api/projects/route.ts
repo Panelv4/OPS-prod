@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { projectTime, documents, invoices, transactions } from "@/db/schema";
 import { sum, sql, ne, isNotNull } from "drizzle-orm";
 import { canAccessDocument } from "@/lib/permissions";
@@ -12,7 +13,7 @@ import { toCents } from "@/lib/finance";
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "projects:view");
     const tId = ctx.tenantId;
@@ -137,7 +138,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const postProjectSchema = z.discriminatedUnion("action", [
   z.object({
@@ -177,7 +178,7 @@ const postProjectSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "projects:write");
     const body = postProjectSchema.parse(await readJson(request));
@@ -335,7 +336,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const patchProjectSchema = z.discriminatedUnion("entity", [
   z.object({
@@ -346,17 +347,18 @@ const patchProjectSchema = z.discriminatedUnion("entity", [
     assigneeName: z.string().max(100).optional(),
     dueDate: z.string().optional(),
   }),
-  z.object({
-    entity: z.literal("project"),
-    id: z.number().int().positive(),
-    status: z
-      .enum(["planning", "active", "delayed", "on_hold", "completed"])
-      .optional(),
-    spent: z.number().min(0).optional(),
-  }),
+  z
+    .object({
+      entity: z.literal("project"),
+      id: z.number().int().positive(),
+      status: z
+        .enum(["planning", "active", "delayed", "on_hold", "completed"])
+        .optional(),
+    })
+    .strict(),
 ]);
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "projects:write");
     const body = patchProjectSchema.parse(await readJson(request));
@@ -386,7 +388,6 @@ export async function PATCH(request: Request) {
       updatedAt: new Date(),
     };
     if (body.status) updates.status = body.status;
-    if (body.spent !== undefined) updates.spentCents = toCents(body.spent);
 
     const [updated] = await db
       .update(projects)
@@ -398,9 +399,9 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
-export async function DELETE(request: Request) {
+export const DELETE = withRequestScope(async function DELETE(request: Request) {
   try {
     const ctx = await requireAuth(request, "projects:write");
     const url = new URL(request.url);
@@ -415,4 +416,4 @@ export async function DELETE(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

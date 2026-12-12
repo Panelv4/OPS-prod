@@ -1,5 +1,15 @@
 # OpsPilot changes
 
+## Unreleased · 2026-12-12 · production-readiness transformation
+
+- Reproduced the architecture/security baseline and dependency audit (`0b3aac0`); applied compatible lockfile remediation (`c1992ee`). Production audit has zero findings; four moderate development-only Drizzle/esbuild advisories remain documented.
+- Added PostgreSQL RLS migrations 0007–0008 covering all 32 tenant-ID tables plus per-user notification receipts, server-bound request/worker scopes, pre-queue connection binding and pool/query timeouts. Added tenant-only membership writes and a narrow single-use invitation claim function without granting runtime `BYPASSRLS`.
+- Added direct catalog/RLS, forged-write, per-user, concurrent pool, saturated concurrent HTTP and fresh demo seed/isolation evidence in `docs/EVIDENCE_P0_01_RLS_2026-12-12.md`. Direct or session-pooled PostgreSQL is required; transaction/statement poolers are unsupported.
+- Added migration `0009` with seven-day transactional idempotency receipts for ledger posting/reversal, invoice payment/refund, PO payout, payroll disbursement and AI receipt expense saves. Browser financial calls use stable keys and one bounded same-key retry; runtime receipt privileges are column-scoped and the worker performs definer-only expiry cleanup. Concurrent replay, expiry/reuse and committed-response replay across a `SIGKILL` server restart are covered.
+- Made project spend a protected signed-delta derivative of posted project ledger debits, with deterministic project-move lock ordering and a documented historical reconciliation preflight. Lead conversion now requires a real email and uses locked, case-insensitive atomic customer linkage; CSV import no longer takes a tenant-wide lock.
+- Rejected PO overpayment atomically, added exact minor-unit/expected-paid stale protection and consistent stock lock ordering. Payroll amounts are now excluded before Finance, Dashboard and AI aggregation for roles without payroll/confidential HR permission. Fresh PG16 migration/seed/worker/schema-drift checks and **53/53** native tests are recorded in `docs/EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md`; real-data and paid launch remain blocked by the open external and engineering gates.
+- Moved Finance, Dashboard and AI reporting to SQL aggregates and bounded list/preview queries. Added independent ledger/AR/AP pagination and UI controls, category `Other` conservation, exact-count AI truncation metadata, partial bulk-reminder suppression, and five targeted indexes in migration `0010`. Fresh 11-migration rehearsal and **57/57** native tests are recorded in `docs/EVIDENCE_P0_06_REPORTING_2026-12-12.md`; non-financial workspace list pagination and synthetic load benchmarks remain open.
+
 ## Unreleased · 2026-11-18 · agency pilot candidate
 
 - Recovered the existing app from the supplied ZIP. Added a lockfile, local fonts, explicit PG migrations, build configuration, local stack definition and CI gates. Removed web-triggered DDL/seeding and credential-based public demos.

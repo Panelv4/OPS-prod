@@ -1,8 +1,9 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
-import { db } from "@/db";
+import { db, type Database } from "@/db";
 import {
   attendanceRecords,
   employees,
@@ -22,8 +23,9 @@ import {
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 import { dispatchWorkflowEvent } from "@/lib/automation";
+import { withFinancialIdempotency } from "@/lib/idempotency";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request);
     if (
@@ -199,7 +201,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const hrmsPostSchema = z.discriminatedUnion("action", [
   z.object({
@@ -249,7 +251,7 @@ const hrmsPostSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = hrmsPostSchema.parse(await readJson(request));
@@ -569,7 +571,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const hrmsPatchSchema = z.discriminatedUnion("action", [
   z.object({
@@ -583,13 +585,16 @@ const hrmsPatchSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = hrmsPatchSchema.parse(await readJson(request));
     const tId = ctx.tenantId;
+    if (body.action === "pay_payslip" && !ctx.permissions.has("hrms:payroll")) {
+      throw new ApiError(403, "Missing hrms:payroll permission.");
+    }
 
-    return await db.transaction(async (tx) => {
+    const execute = async (tx: Database) => {
       if (body.action === "review_leave") {
         if (!ctx.permissions.has("hrms:write")) {
           throw new ApiError(
@@ -750,8 +755,19 @@ export async function PATCH(request: Request) {
       );
 
       return NextResponse.json({ payroll: updated, transaction: posting });
-    });
+    };
+
+    if (body.action === "pay_payslip") {
+      return await withFinancialIdempotency(
+        ctx,
+        request,
+        "payroll.pay_payslip",
+        body,
+        execute,
+      );
+    }
+    return await db.transaction(execute);
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

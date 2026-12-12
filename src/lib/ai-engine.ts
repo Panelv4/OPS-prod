@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, lt, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   customers,
@@ -11,7 +11,6 @@ import {
   purchaseOrders,
   tasks,
   tenants,
-  transactions,
   type AiPendingAction,
 } from "@/db/schema";
 import { formatMoney, toCents } from "@/lib/finance";
@@ -20,6 +19,14 @@ import { effectivePlan } from "./plans";
 import { decryptSecret, generateSecureToken } from "@/lib/security";
 import { buildWorkflowDraftFromPrompt } from "@/lib/automation";
 import type { AuthContext } from "@/lib/auth";
+import { canViewPayroll } from "@/lib/permissions";
+import {
+  getCashTotals,
+  getCategoryTotals,
+  getLargeDebits,
+  getMonthlyCash,
+  getOpenInvoiceStats,
+} from "@/lib/report-queries";
 
 export interface AiQueryResult {
   answer: string;
@@ -48,8 +55,12 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
   const canHrms = permissions.has("hrms:view");
   const canProcurement = permissions.has("procurement:view");
 
-  // Finance
+  const payrollExcluded = !canViewPayroll(permissions);
+
+  // Finance: aggregate all authorized rows in SQL; only the top samples cross
+  // the DB boundary.
   let finance: {
+    payrollExcluded: boolean;
     totalRevenueCents: number;
     totalExpenseCents: number;
     netProfitCents: number;
@@ -70,79 +81,32 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
   } | null = null;
 
   if (canFinance) {
-    const txRows = await db
-      .select()
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.tenantId, tenantId),
-          eq(transactions.status, "posted"),
-        ),
-      );
-
-    let totalRevenueCents = 0;
-    let totalExpenseCents = 0;
-    let monthRevenueCents = 0;
-    let monthExpenseCents = 0;
-    const catMap = new Map<string, number>();
-
-    for (const tx of txRows) {
-      const isThisMonth = tx.transactionDate.startsWith(thisMonthPrefix);
-      if (tx.direction === "credit") {
-        totalRevenueCents += tx.amountCents;
-        if (isThisMonth) monthRevenueCents += tx.amountCents;
-      } else {
-        totalExpenseCents += tx.amountCents;
-        if (isThisMonth) monthExpenseCents += tx.amountCents;
-        catMap.set(
-          tx.category,
-          (catMap.get(tx.category) || 0) + tx.amountCents,
-        );
-      }
-    }
-
-    const netProfitCents = totalRevenueCents - totalExpenseCents;
-    const monthProfitCents = monthRevenueCents - monthExpenseCents;
-
-    const topExpenses = Array.from(catMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([category, amountCents]) => ({
-        category,
-        amountCents,
-        formatted: formatMoney(amountCents, currency),
-      }));
-
-    const debitTxs = txRows.filter(
-      (t) =>
-        t.direction === "debit" &&
-        (t.type !== "payroll" ||
-          permissions.has("hrms:confidential") ||
-          permissions.has("hrms:payroll")),
-    );
-    const avgDebit =
-      debitTxs.length > 0
-        ? debitTxs.reduce((s, t) => s + t.amountCents, 0) / debitTxs.length
-        : 0;
-    const largeTransactions = debitTxs
-      .filter((t) => avgDebit > 0 && t.amountCents > avgDebit * 1.75)
-      .sort((a, b) => b.amountCents - a.amountCents)
-      .slice(0, 3)
-      .map((t) => ({
-        description: t.description,
-        category: t.category,
-        amountCents: t.amountCents,
-        date: t.transactionDate,
-      }));
-
+    const [totals, monthly, topExpenseRows, largeTransactions] =
+      await Promise.all([
+        getCashTotals(tenantId, payrollExcluded),
+        getMonthlyCash(tenantId, payrollExcluded, {
+          firstMonth: thisMonthPrefix,
+          lastMonth: thisMonthPrefix,
+        }),
+        getCategoryTotals(tenantId, payrollExcluded, "debit", {
+          limit: 5,
+          includeOther: false,
+        }),
+        getLargeDebits(tenantId, payrollExcluded),
+      ]);
+    const current = monthly[0] || { incomeCents: 0, expenseCents: 0 };
     finance = {
-      totalRevenueCents,
-      totalExpenseCents,
-      netProfitCents,
-      monthRevenueCents,
-      monthExpenseCents,
-      monthProfitCents,
-      topExpenses,
+      payrollExcluded,
+      totalRevenueCents: totals.incomeCents,
+      totalExpenseCents: totals.expenseCents,
+      netProfitCents: totals.incomeCents - totals.expenseCents,
+      monthRevenueCents: current.incomeCents,
+      monthExpenseCents: current.expenseCents,
+      monthProfitCents: current.incomeCents - current.expenseCents,
+      topExpenses: topExpenseRows.map((row) => ({
+        ...row,
+        formatted: formatMoney(row.amountCents, currency),
+      })),
       largeTransactions,
     };
   }
@@ -157,43 +121,49 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
     balanceCents: number;
     formattedBalance: string;
   }> | null = null;
+  let overdueInvoiceCount: number | null = null;
   let totalReceivablesCents = 0;
+  let totalOverdueCents = 0;
 
   if (canSales) {
-    const invRows = await db
-      .select({
-        id: invoices.id,
-        invoiceNumber: invoices.invoiceNumber,
-        dueDate: invoices.dueDate,
-        status: invoices.status,
-        balanceCents: invoices.balanceCents,
-        customerName: customers.name,
-        company: customers.company,
-      })
-      .from(invoices)
-      .innerJoin(customers, eq(invoices.customerId, customers.id))
-      .where(
-        and(
-          eq(invoices.tenantId, tenantId),
-          eq(invoices.docType, "invoice"),
-          gt(invoices.balanceCents, 0),
-          ne(invoices.status, "cancelled"),
-        ),
-      )
-      .orderBy(desc(invoices.balanceCents));
-
-    totalReceivablesCents = invRows.reduce((s, i) => s + i.balanceCents, 0);
-    overdueInvoices = invRows
-      .filter((i) => i.status === "overdue" || i.dueDate < today)
-      .map((i) => ({
-        id: i.id,
-        invoiceNumber: i.invoiceNumber,
-        customerName: i.customerName,
-        company: i.company,
-        dueDate: i.dueDate,
-        balanceCents: i.balanceCents,
-        formattedBalance: formatMoney(i.balanceCents, currency),
-      }));
+    const [stats, rows] = await Promise.all([
+      getOpenInvoiceStats(tenantId, today),
+      db
+        .select({
+          id: invoices.id,
+          invoiceNumber: invoices.invoiceNumber,
+          dueDate: invoices.dueDate,
+          balanceCents: invoices.balanceCents,
+          customerName: customers.name,
+          company: customers.company,
+        })
+        .from(invoices)
+        .innerJoin(
+          customers,
+          and(
+            eq(invoices.customerId, customers.id),
+            eq(invoices.tenantId, customers.tenantId),
+          ),
+        )
+        .where(
+          and(
+            eq(invoices.tenantId, tenantId),
+            eq(invoices.docType, "invoice"),
+            gt(invoices.balanceCents, 0),
+            ne(invoices.status, "cancelled"),
+            or(eq(invoices.status, "overdue"), lt(invoices.dueDate, today)),
+          ),
+        )
+        .orderBy(desc(invoices.balanceCents), invoices.id)
+        .limit(10),
+    ]);
+    totalReceivablesCents = stats.balanceCents;
+    totalOverdueCents = stats.overdueCents;
+    overdueInvoiceCount = stats.overdueCount;
+    overdueInvoices = rows.map((invoice) => ({
+      ...invoice,
+      formattedBalance: formatMoney(invoice.balanceCents, currency),
+    }));
   }
 
   // Inventory
@@ -204,15 +174,17 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
     stockQuantity: number;
     reorderLevel: number;
   }> | null = null;
+  let lowStockProductCount: number | null = null;
 
   if (canInventory) {
-    lowStockProducts = await db
+    const rows = await db
       .select({
         id: products.id,
         sku: products.sku,
         name: products.name,
         stockQuantity: products.stockQuantity,
         reorderLevel: products.reorderLevel,
+        total: sql<number>`count(*) over ()::int`,
       })
       .from(products)
       .where(
@@ -222,7 +194,15 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
           eq(products.status, "active"),
           lte(products.stockQuantity, products.reorderLevel),
         ),
-      );
+      )
+      .orderBy(
+        sql`case when ${products.stockQuantity} = 0 then 0 else 1 end`,
+        sql`(${products.stockQuantity} - ${products.reorderLevel}) asc`,
+        products.id,
+      )
+      .limit(20);
+    lowStockProductCount = rows[0]?.total || 0;
+    lowStockProducts = rows.map(({ total: _total, ...product }) => product);
   }
 
   // CRM Leads
@@ -236,41 +216,46 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
     estimatedValueCents: number;
     formattedValue: string;
   }> | null = null;
+  let followupLeadCount: number | null = null;
 
   if (canCrm) {
-    const leadRows = await db
-      .select()
-      .from(leads)
-      .where(
-        and(
-          eq(leads.tenantId, tenantId),
-          ne(leads.stage, "won"),
-          ne(leads.stage, "lost"),
-        ),
-      )
-      .orderBy(desc(leads.estimatedValueCents));
-
-    const horizon = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    const horizon = new Date(Date.now() + 7 * 86_400_000)
       .toISOString()
       .slice(0, 10);
-    followupLeads = leadRows
-      .filter(
-        (l) =>
-          (l.followUpDate && l.followUpDate <= horizon) ||
-          l.priority === "high" ||
-          l.priority === "urgent",
-      )
-      .slice(0, 8)
-      .map((l) => ({
-        id: l.id,
-        title: l.title,
-        company: l.company,
-        stage: l.stage,
-        priority: l.priority,
-        followUpDate: l.followUpDate,
-        estimatedValueCents: l.estimatedValueCents,
-        formattedValue: formatMoney(l.estimatedValueCents, currency),
-      }));
+    const followupWhere = and(
+      eq(leads.tenantId, tenantId),
+      ne(leads.stage, "won"),
+      ne(leads.stage, "lost"),
+      or(
+        lte(leads.followUpDate, horizon),
+        inArray(leads.priority, ["high", "urgent"]),
+      ),
+    );
+    const [rows, countRows] = await Promise.all([
+      db
+        .select({
+          id: leads.id,
+          title: leads.title,
+          company: leads.company,
+          stage: leads.stage,
+          priority: leads.priority,
+          followUpDate: leads.followUpDate,
+          estimatedValueCents: leads.estimatedValueCents,
+        })
+        .from(leads)
+        .where(followupWhere)
+        .orderBy(desc(leads.estimatedValueCents), leads.id)
+        .limit(8),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(leads)
+        .where(followupWhere),
+    ]);
+    followupLeadCount = countRows[0]?.count || 0;
+    followupLeads = rows.map((lead) => ({
+      ...lead,
+      formattedValue: formatMoney(lead.estimatedValueCents, currency),
+    }));
   }
 
   // Projects & Tasks
@@ -283,76 +268,86 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
     budgetCents: number;
     spentCents: number;
   }> | null = null;
+  let delayedProjectCount: number | null = null;
   let overdueTaskCount = 0;
 
   if (canProjects) {
-    const projRows = await db
-      .select()
-      .from(projects)
-      .where(
-        and(eq(projects.tenantId, tenantId), ne(projects.status, "completed")),
-      );
-
-    delayedProjects = projRows
-      .filter(
-        (p) =>
-          p.status === "delayed" ||
-          p.deadline < today ||
-          p.spentCents > p.budgetCents,
-      )
-      .map((p) => ({
-        id: p.id,
-        code: p.code,
-        name: p.name,
-        status: p.status,
-        deadline: p.deadline,
-        budgetCents: p.budgetCents,
-        spentCents: p.spentCents,
-      }));
-
-    const overdueTaskRows = await db
-      .select({ id: tasks.id })
-      .from(tasks)
-      .where(
-        and(
-          eq(tasks.tenantId, tenantId),
-          ne(tasks.status, "done"),
-          lt(tasks.dueDate, today),
+    const atRiskWhere = and(
+      eq(projects.tenantId, tenantId),
+      ne(projects.status, "completed"),
+      or(
+        eq(projects.status, "delayed"),
+        lt(projects.deadline, today),
+        gt(projects.spentCents, projects.budgetCents),
+      ),
+    );
+    const [projectRows, projectCountRows, taskCountRows] = await Promise.all([
+      db
+        .select({
+          id: projects.id,
+          code: projects.code,
+          name: projects.name,
+          status: projects.status,
+          deadline: projects.deadline,
+          budgetCents: projects.budgetCents,
+          spentCents: projects.spentCents,
+        })
+        .from(projects)
+        .where(atRiskWhere)
+        .orderBy(projects.deadline, projects.id)
+        .limit(20),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(projects)
+        .where(atRiskWhere),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.tenantId, tenantId),
+            ne(tasks.status, "done"),
+            lt(tasks.dueDate, today),
+          ),
         ),
-      );
-    overdueTaskCount = overdueTaskRows.length;
+    ]);
+    delayedProjects = projectRows;
+    delayedProjectCount = projectCountRows[0]?.count || 0;
+    overdueTaskCount = taskCountRows[0]?.count || 0;
   }
 
   // HRMS & Procurement quick counts
   let activeEmployeeCount: number | null = null;
   let pendingLeaveCount: number | null = null;
   if (canHrms) {
-    const empRows = await db
-      .select({ id: employees.id })
-      .from(employees)
-      .where(
-        and(
-          eq(employees.tenantId, tenantId),
-          eq(employees.employmentStatus, "active"),
+    const [employeeRows, leaveRows] = await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(employees)
+        .where(
+          and(
+            eq(employees.tenantId, tenantId),
+            eq(employees.employmentStatus, "active"),
+          ),
         ),
-      );
-    const lvRows = await db
-      .select({ id: leaveRequests.id })
-      .from(leaveRequests)
-      .where(
-        and(
-          eq(leaveRequests.tenantId, tenantId),
-          eq(leaveRequests.status, "pending"),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(leaveRequests)
+        .where(
+          and(
+            eq(leaveRequests.tenantId, tenantId),
+            eq(leaveRequests.status, "pending"),
+          ),
         ),
-      );
-    activeEmployeeCount = empRows.length;
-    pendingLeaveCount = lvRows.length;
+    ]);
+    activeEmployeeCount = employeeRows[0]?.count || 0;
+    pendingLeaveCount = leaveRows[0]?.count || 0;
   }
 
   let pendingPoCount: number | null = null;
   if (canProcurement) {
-    const poRows = await db
-      .select({ id: purchaseOrders.id })
+    const rows = await db
+      .select({ count: sql<number>`count(*)::int` })
       .from(purchaseOrders)
       .where(
         and(
@@ -360,7 +355,7 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
           eq(purchaseOrders.status, "pending_approval"),
         ),
       );
-    pendingPoCount = poRows.length;
+    pendingPoCount = rows[0]?.count || 0;
   }
 
   // Deterministic anomaly detection
@@ -392,12 +387,11 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
     }
   }
   if (overdueInvoices && overdueInvoices.length > 0) {
-    const overdueSum = overdueInvoices.reduce((s, i) => s + i.balanceCents, 0);
     anomalies.push({
       severity: "high",
       area: "Receivables",
-      detail: `${overdueInvoices.length} overdue invoice(s) totaling ${formatMoney(
-        overdueSum,
+      detail: `${overdueInvoiceCount} overdue invoice(s) totaling ${formatMoney(
+        totalOverdueCents,
         currency,
       )} remain uncollected.`,
     });
@@ -408,7 +402,7 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
         ? "high"
         : "medium",
       area: "Inventory",
-      detail: `${lowStockProducts.length} SKU(s) are at or below reorder level (${lowStockProducts
+      detail: `${lowStockProductCount} SKU(s) are at or below reorder level (${lowStockProducts
         .map((p) => `${p.name}: ${p.stockQuantity}/${p.reorderLevel}`)
         .join(", ")}).`,
     });
@@ -417,7 +411,7 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
     anomalies.push({
       severity: "medium",
       area: "Projects",
-      detail: `${delayedProjects.length} project(s) flagged delayed or over-budget (${delayedProjects
+      detail: `${delayedProjectCount} project(s) flagged delayed or over-budget (${delayedProjects
         .map((p) => p.name)
         .join(", ")}).`,
     });
@@ -456,9 +450,14 @@ export async function gatherAuthorizedBusinessSnapshot(ctx: AuthContext) {
     finance,
     totalReceivablesCents: canSales ? totalReceivablesCents : null,
     overdueInvoices,
+    overdueInvoiceCount,
+    totalOverdueCents,
     lowStockProducts,
+    lowStockProductCount,
     followupLeads,
+    followupLeadCount,
     delayedProjects,
+    delayedProjectCount,
     overdueTaskCount: canProjects ? overdueTaskCount : null,
     activeEmployeeCount,
     pendingLeaveCount,
@@ -754,13 +753,15 @@ export async function processAiAssistantQuery(
         )}.`,
       );
     } else {
-      const totalOverdue = snapshot.overdueInvoices.reduce(
-        (s, i) => s + i.balanceCents,
-        0,
-      );
+      const totalOverdue = snapshot.totalOverdueCents;
+      const overdueCount =
+        snapshot.overdueInvoiceCount ?? snapshot.overdueInvoices.length;
+      const truncated = snapshot.overdueInvoices.length < overdueCount;
       structuredData.overdueInvoices = snapshot.overdueInvoices;
+      structuredData.overdueInvoiceCount = overdueCount;
+      structuredData.overdueInvoicesTruncated = truncated;
       sections.push(
-        `**Overdue Customer Payments (${snapshot.overdueInvoices.length} invoices — ${formatMoney(
+        `**Overdue Customer Payments (${overdueCount} invoices — ${formatMoney(
           totalOverdue,
           currency,
         )}):**\n` +
@@ -769,13 +770,16 @@ export async function processAiAssistantQuery(
               (i) =>
                 `• **${i.invoiceNumber}** — ${i.company} (${i.customerName}): **${i.formattedBalance}** (due ${i.dueDate})`,
             )
-            .join("\n"),
+            .join("\n") +
+          (truncated
+            ? `\n\n_Showing the 10 largest of ${overdueCount}; the count and total above include every overdue invoice. Use Sales for per-invoice follow-up beyond this preview._`
+            : ""),
       );
-      if (!pendingAction && ctx.permissions.has("sales:write")) {
+      if (!pendingAction && !truncated && ctx.permissions.has("sales:write")) {
         pendingAction = {
           id: generateSecureToken(8),
           actionType: "send_overdue_reminders",
-          summary: `Record internal collection follow-ups for ${snapshot.overdueInvoices.length} overdue invoice(s) totaling ${formatMoney(
+          summary: `Record internal collection follow-ups for ${overdueCount} overdue invoice(s) totaling ${formatMoney(
             totalOverdue,
             currency,
           )}`,
@@ -832,15 +836,21 @@ export async function processAiAssistantQuery(
         "**Inventory Status:** All active SKUs are stocked above their reorder thresholds.",
       );
     } else {
+      const count =
+        snapshot.lowStockProductCount ?? snapshot.lowStockProducts.length;
+      const truncated = snapshot.lowStockProducts.length < count;
       structuredData.lowStockProducts = snapshot.lowStockProducts;
+      structuredData.lowStockProductCount = count;
+      structuredData.lowStockProductsTruncated = truncated;
       sections.push(
-        `**Low-Stock Inventory Alerts (${snapshot.lowStockProducts.length} SKU(s)):**\n` +
+        `**Low-Stock Inventory Alerts (${count} SKU(s)):**\n` +
           snapshot.lowStockProducts
             .map(
               (p) =>
                 `• **${p.name}** (\`${p.sku}\`): **${p.stockQuantity} units** remaining (reorder threshold: ${p.reorderLevel})`,
             )
-            .join("\n"),
+            .join("\n") +
+          (truncated ? `\n\n_Showing 20 of ${count} alerts._` : ""),
       );
     }
   }
@@ -865,9 +875,11 @@ export async function processAiAssistantQuery(
         "**CRM Pipeline:** No urgent or upcoming lead follow-ups due in the next 7 days.",
       );
     } else {
+      const count = snapshot.followupLeadCount ?? snapshot.followupLeads.length;
       structuredData.followupLeads = snapshot.followupLeads;
+      structuredData.followupLeadCount = count;
       sections.push(
-        `**Priority Leads Requiring Follow-Up (${snapshot.followupLeads.length}):**\n` +
+        `**Priority Leads Requiring Follow-Up (${count}${snapshot.followupLeads.length < count ? `, showing top ${snapshot.followupLeads.length}` : ""}):**\n` +
           snapshot.followupLeads
             .map(
               (l) =>
@@ -895,14 +907,17 @@ export async function processAiAssistantQuery(
           "`) lacks `projects:view` permission.",
       );
     } else {
+      const count =
+        snapshot.delayedProjectCount ?? snapshot.delayedProjects.length;
       structuredData.delayedProjects = snapshot.delayedProjects;
+      structuredData.delayedProjectCount = count;
       if (snapshot.delayedProjects.length === 0) {
         sections.push(
           `**Project Delivery:** Zero delayed projects. Overdue open tasks: **${snapshot.overdueTaskCount ?? 0}**.`,
         );
       } else {
         sections.push(
-          `**Delayed / At-Risk Projects (${snapshot.delayedProjects.length}):**\n` +
+          `**Delayed / At-Risk Projects (${count}${snapshot.delayedProjects.length < count ? `, showing ${snapshot.delayedProjects.length}` : ""}):**\n` +
             snapshot.delayedProjects
               .map(
                 (p) =>
@@ -995,22 +1010,22 @@ export async function processAiAssistantQuery(
         `• **Receivables:** ${formatMoney(
           snapshot.totalReceivablesCents || 0,
           currency,
-        )} open (${snapshot.overdueInvoices.length} overdue invoice(s))`,
+        )} open (${snapshot.overdueInvoiceCount ?? 0} overdue invoice(s))`,
       );
     }
     if (snapshot.followupLeads !== null) {
       lines.push(
-        `• **CRM:** ${snapshot.followupLeads.length} active lead(s) prioritized for follow-up`,
+        `• **CRM:** ${snapshot.followupLeadCount ?? 0} active lead(s) prioritized for follow-up`,
       );
     }
     if (snapshot.lowStockProducts !== null) {
       lines.push(
-        `• **Inventory:** ${snapshot.lowStockProducts.length} SKU(s) at or below reorder level`,
+        `• **Inventory:** ${snapshot.lowStockProductCount ?? 0} SKU(s) at or below reorder level`,
       );
     }
     if (snapshot.delayedProjects !== null) {
       lines.push(
-        `• **Delivery:** ${snapshot.delayedProjects.length} delayed project(s), ${
+        `• **Delivery:** ${snapshot.delayedProjectCount ?? 0} delayed project(s), ${
           snapshot.overdueTaskCount ?? 0
         } overdue task(s)`,
       );
