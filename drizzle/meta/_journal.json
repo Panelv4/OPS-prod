@@ -71,6 +71,13 @@
       "when": 1797063187026,
       "tag": "0009_financial_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797065587955,
+      "tag": "0010_report_pagination",
+      "breakpoints": true
     }
   ]
 }

@@ -24,9 +24,13 @@ import {
 } from "@/components/ui/primitives";
 import { formatMoney } from "@/lib/finance";
 import { newClientIdempotencyKey } from "@/lib/client-idempotency";
+import type { PaginationMeta } from "@/lib/pagination";
 
 interface FinancePayload {
   currency: string;
+  pagination: PaginationMeta;
+  receivablesPagination: PaginationMeta;
+  payablesPagination: PaginationMeta;
   summary: {
     totalIncomeCents: number;
     totalExpenseCents: number;
@@ -80,6 +84,48 @@ interface FinancePayload {
   }>;
 }
 
+function PaginationControls({
+  meta,
+  label,
+  onPage,
+}: {
+  meta: PaginationMeta;
+  label: string;
+  onPage: (page: number) => void;
+}) {
+  if (meta.total === 0) return null;
+  const first = (meta.page - 1) * meta.pageSize + 1;
+  const last = Math.min(meta.page * meta.pageSize, meta.total);
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+      <span>
+        {first}–{last} of {meta.total} {label}
+      </span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="op-btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
+          disabled={!meta.hasPreviousPage}
+          onClick={() => onPage(meta.page - 1)}
+        >
+          Previous
+        </button>
+        <span className="tabular">
+          Page {meta.page} / {Math.max(1, meta.totalPages)}
+        </span>
+        <button
+          type="button"
+          className="op-btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
+          disabled={!meta.hasNextPage}
+          onClick={() => onPage(meta.page + 1)}
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function FinancePage() {
   const searchParams = useSearchParams();
   const { apiFetch, can, toast } = useWorkspace();
@@ -88,6 +134,9 @@ export default function FinancePage() {
   const [docs, setDocs] = useState<Array<{ id: number; title: string }>>([]);
   const [tab, setTab] = useState("ledger");
   const [dirFilter, setDirFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [receivablesPage, setReceivablesPage] = useState(1);
+  const [payablesPage, setPayablesPage] = useState(1);
 
   const [txModal, setTxModal] = useState(searchParams.get("new") === "expense");
   const txKeyRef = useRef<string | null>(null);
@@ -111,10 +160,27 @@ export default function FinancePage() {
 
   const load = useCallback(async () => {
     try {
+      const params = new URLSearchParams({
+        direction: dirFilter,
+        page: String(page),
+        receivablesPage: String(receivablesPage),
+        payablesPage: String(payablesPage),
+        pageSize: "50",
+      });
       const res = await apiFetch<FinancePayload>(
-        `/api/finance?direction=${dirFilter}`,
+        `/api/finance?${params.toString()}`,
       );
       setData(res);
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Failed to load ledger",
+        "error",
+      );
+    }
+  }, [apiFetch, dirFilter, page, receivablesPage, payablesPage, toast]);
+
+  const loadReferences = useCallback(async () => {
+    try {
       if (can("projects:view"))
         setProjects(
           (await apiFetch<{ projects: typeof projects }>("/api/projects"))
@@ -128,13 +194,14 @@ export default function FinancePage() {
       }
     } catch (err) {
       toast(
-        err instanceof Error ? err.message : "Failed to load ledger",
+        err instanceof Error ? err.message : "Failed to load form options",
         "error",
       );
     }
-  }, [apiFetch, dirFilter, can, toast]);
+  }, [apiFetch, can, toast]);
 
   useLoadEffect(load);
+  useLoadEffect(loadReferences);
 
   const submitTx = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -299,7 +366,10 @@ export default function FinancePage() {
           <div className="mb-3 flex items-center gap-2">
             <select
               value={dirFilter}
-              onChange={(e) => setDirFilter(e.target.value)}
+              onChange={(e) => {
+                setPage(1);
+                setDirFilter(e.target.value);
+              }}
               className="op-input w-auto text-xs"
             >
               <option value="all">All Entries</option>
@@ -389,6 +459,11 @@ export default function FinancePage() {
                 ))}
               </tbody>
             </table>
+            <PaginationControls
+              meta={data.pagination}
+              label="ledger entries"
+              onPage={setPage}
+            />
           </div>
         </div>
       )}
@@ -486,7 +561,7 @@ export default function FinancePage() {
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="op-card p-5">
             <h3 className="mb-3 text-sm font-semibold text-slate-900 dark:text-white">
-              Customer Receivables ({data.receivables.length})
+              Customer Receivables ({data.receivablesPagination.total})
             </h3>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {data.receivables.map((r) => (
@@ -514,11 +589,16 @@ export default function FinancePage() {
                 </p>
               )}
             </div>
+            <PaginationControls
+              meta={data.receivablesPagination}
+              label="open invoices"
+              onPage={setReceivablesPage}
+            />
           </div>
 
           <div className="op-card p-5">
             <h3 className="mb-3 text-sm font-semibold text-slate-900 dark:text-white">
-              Vendor Payables ({data.payables.length})
+              Vendor Payables ({data.payablesPagination.total})
             </h3>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {data.payables.map((p) => (
@@ -544,6 +624,11 @@ export default function FinancePage() {
                 </p>
               )}
             </div>
+            <PaginationControls
+              meta={data.payablesPagination}
+              label="open purchase orders"
+              onPage={setPayablesPage}
+            />
           </div>
         </div>
       )}

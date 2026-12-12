@@ -111,7 +111,7 @@ On a newly created `*_demo` database:
 
 ## Remaining boundaries / not claimed
 
-- P0-06 remains open: Finance/Dashboard/AI still lack SQL-side aggregate queries and bounded, paginated list contracts; these small-fixture correctness tests are not production-scale performance evidence.
+- At this financial-integrity checkpoint, P0-06 remained open; it was subsequently implemented and verified in [the SQL reporting/pagination evidence](EVIDENCE_P0_06_REPORTING_2026-12-12.md). Neither report claims production-scale load evidence.
 - Protected financial DB mutations are atomic with their receipts. This is not exactly-once SMTP, Stripe, banking, tax filing or external-AI delivery, and invoice/PO/customer creation outside the listed settlement mutations is not given a general idempotency guarantee.
 - Browser client retry coverage is unit/integration-tested at the HTTP classification and server layers; real multi-browser double-click/offline/accessibility testing remains P2-03/P2-01 external work.
 - Hosted session-pooler behavior, managed PG upgrades/PITR, encrypted off-site restore, container rehearsal, synthetic load/worker soak, structured observability, privacy export/delete, HR time rules, provider-lock separation and credential/encryption improvements remain open in `ENGINEERING_BACKLOG.md`.

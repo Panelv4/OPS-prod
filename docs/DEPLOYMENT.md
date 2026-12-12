@@ -65,8 +65,8 @@ If a nonzero difference is legitimate historical cost, have the finance owner re
 
 ## Cutover and verification
 
-1. Apply `npm run db:migrate -- --grant-runtime` once in the migrator-only environment. Never give migrator credentials to web/worker. Re-running the command verifies journal hashes and reapplies reviewed runtime grants.
-2. Verify all 10 journal entries exist, all 33 `tenant_id` tables have `relrowsecurity=true`, and runtime remains `NOINHERIT NOBYPASSRLS` with no schema/database CREATE privilege.
+1. Apply `npm run db:migrate -- --grant-runtime` once in the migrator-only environment. Never give migrator credentials to web/worker. Re-running the command verifies journal hashes and reapplies reviewed runtime grants. `0010` adds five report/pagination indexes; schedule its short table-write locks with the same maintenance window on large legacy tables.
+2. Verify all 11 journal entries exist, all 33 `tenant_id` tables have `relrowsecurity=true`, and runtime remains `NOINHERIT NOBYPASSRLS` with no schema/database CREATE privilege.
 3. Verify project drift is zero:
 
    ```sql

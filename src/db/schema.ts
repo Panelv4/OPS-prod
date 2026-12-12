@@ -318,6 +318,7 @@ export const customers = pgTable(
 
     index("customers_tenant_idx").on(t.tenantId),
     index("customers_email_idx").on(t.tenantId, t.email),
+    index("customers_tenant_created_idx").on(t.tenantId, t.createdAt),
     uniqueIndex("customers_tenant_email_unique_idx").on(
       t.tenantId,
       sql`lower(${t.email})`,
@@ -556,6 +557,9 @@ export const purchaseOrders = pgTable(
 
     index("purchase_orders_tenant_idx").on(t.tenantId),
     uniqueIndex("purchase_orders_number_idx").on(t.tenantId, t.poNumber),
+    index("purchase_orders_open_report_idx")
+      .on(t.tenantId, t.expectedDate, t.id)
+      .where(sql`${t.balanceCents} > 0 and ${t.status} <> 'cancelled'`),
     check(
       "purchase_orders_settlement_chk",
       sql`${t.totalCents} >= 0 and ${t.paidCents} >= 0 and ${t.balanceCents} >= 0 and ${t.paidCents} + ${t.balanceCents} = ${t.totalCents}`,
@@ -661,6 +665,11 @@ export const invoices = pgTable(
 
     index("invoices_tenant_idx").on(t.tenantId),
     uniqueIndex("invoices_number_idx").on(t.tenantId, t.invoiceNumber),
+    index("invoices_open_report_idx")
+      .on(t.tenantId, t.dueDate, t.id)
+      .where(
+        sql`${t.docType} = 'invoice' and ${t.balanceCents} > 0 and ${t.status} <> 'cancelled'`,
+      ),
   ],
 ).enableRLS();
 
@@ -863,6 +872,11 @@ export const transactions = pgTable(
 
     index("transactions_tenant_idx").on(t.tenantId),
     index("transactions_date_idx").on(t.tenantId, t.transactionDate),
+    index("transactions_list_page_idx").on(
+      t.tenantId,
+      t.transactionDate,
+      t.id,
+    ),
   ],
 ).enableRLS();
 
@@ -1126,6 +1140,9 @@ export const tasks = pgTable(
 
     index("tasks_tenant_idx").on(t.tenantId),
     index("tasks_project_idx").on(t.tenantId, t.projectId),
+    index("tasks_open_due_idx")
+      .on(t.tenantId, t.dueDate)
+      .where(sql`${t.status} <> 'done'`),
   ],
 ).enableRLS();
 

@@ -1,0 +1,5 @@
+CREATE INDEX "customers_tenant_created_idx" ON "customers" USING btree ("tenant_id","created_at");--> statement-breakpoint
+CREATE INDEX "invoices_open_report_idx" ON "invoices" USING btree ("tenant_id","due_date","id") WHERE "invoices"."doc_type" = 'invoice' and "invoices"."balance_cents" > 0 and "invoices"."status" <> 'cancelled';--> statement-breakpoint
+CREATE INDEX "purchase_orders_open_report_idx" ON "purchase_orders" USING btree ("tenant_id","expected_date","id") WHERE "purchase_orders"."balance_cents" > 0 and "purchase_orders"."status" <> 'cancelled';--> statement-breakpoint
+CREATE INDEX "tasks_open_due_idx" ON "tasks" USING btree ("tenant_id","due_date") WHERE "tasks"."status" <> 'done';--> statement-breakpoint
+CREATE INDEX "transactions_list_page_idx" ON "transactions" USING btree ("tenant_id","transaction_date","id");

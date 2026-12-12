@@ -2,7 +2,7 @@ import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, gt, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   customers,
@@ -19,27 +19,100 @@ import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
 import { canAccessDocument, canViewPayroll } from "@/lib/permissions";
 import { withFinancialIdempotency } from "@/lib/idempotency";
+import {
+  getCashTotals,
+  getCategoryTotals,
+  getMonthlyCash,
+  getOpenInvoiceStats,
+  getOpenPurchaseOrderStats,
+} from "@/lib/report-queries";
+import {
+  pageOffset,
+  paginationMeta,
+  paginationQuerySchema,
+} from "@/lib/pagination";
+
+const financeQuerySchema = paginationQuerySchema.extend({
+  direction: z.enum(["all", "credit", "debit"]).default("all"),
+  category: z.string().trim().min(1).max(80).default("all"),
+  receivablesPage: paginationQuerySchema.shape.page,
+  payablesPage: paginationQuerySchema.shape.page,
+});
 
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "finance:view");
     const tId = ctx.tenantId;
-    const url = new URL(request.url);
-    const direction = url.searchParams.get("direction") || "all";
-    const category = url.searchParams.get("category") || "all";
+    const params = new URL(request.url).searchParams;
+    const query = financeQuerySchema.parse({
+      page: params.get("page") || undefined,
+      pageSize: params.get("pageSize") || undefined,
+      direction: params.get("direction") || undefined,
+      category: params.get("category") || undefined,
+      receivablesPage: params.get("receivablesPage") || undefined,
+      payablesPage: params.get("payablesPage") || undefined,
+    });
     const payrollExcluded = !canViewPayroll(ctx.permissions);
+    const offset = pageOffset(query.page, query.pageSize);
+    const receivablesOffset = pageOffset(query.receivablesPage, query.pageSize);
+    const payablesOffset = pageOffset(query.payablesPage, query.pageSize);
+    const listWhere = and(
+      eq(transactions.tenantId, tId),
+      payrollExcluded ? ne(transactions.type, "payroll") : undefined,
+      query.direction !== "all"
+        ? eq(transactions.direction, query.direction)
+        : undefined,
+      query.category !== "all"
+        ? eq(transactions.category, query.category)
+        : undefined,
+    );
+    const openInvoicesWhere = and(
+      eq(invoices.tenantId, tId),
+      eq(invoices.docType, "invoice"),
+      gt(invoices.balanceCents, 0),
+      ne(invoices.status, "cancelled"),
+    );
+    const openPoWhere = and(
+      eq(purchaseOrders.tenantId, tId),
+      gt(purchaseOrders.balanceCents, 0),
+      ne(purchaseOrders.status, "cancelled"),
+    );
+    const today = new Date().toISOString().slice(0, 10);
 
-    const [txRows, receivableRows, payableRows] = await Promise.all([
+    const [
+      totals,
+      monthlyRows,
+      incomeCategories,
+      expenseCategories,
+      countRows,
+      txRows,
+      invoiceStats,
+      receivableRows,
+      payableStats,
+      payableRows,
+    ] = await Promise.all([
+      getCashTotals(tId, payrollExcluded),
+      getMonthlyCash(tId, payrollExcluded),
+      getCategoryTotals(tId, payrollExcluded, "credit", {
+        limit: 20,
+        includeOther: true,
+      }),
+      getCategoryTotals(tId, payrollExcluded, "debit", {
+        limit: 20,
+        includeOther: true,
+      }),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(transactions)
+        .where(listWhere),
       db
         .select()
         .from(transactions)
-        .where(
-          and(
-            eq(transactions.tenantId, tId),
-            payrollExcluded ? ne(transactions.type, "payroll") : undefined,
-          ),
-        )
-        .orderBy(desc(transactions.transactionDate), desc(transactions.id)),
+        .where(listWhere)
+        .orderBy(desc(transactions.transactionDate), desc(transactions.id))
+        .limit(query.pageSize)
+        .offset(offset),
+      getOpenInvoiceStats(tId, today),
       db
         .select({
           id: invoices.id,
@@ -51,15 +124,18 @@ export const GET = withRequestScope(async function GET(request: Request) {
           customerCompany: customers.company,
         })
         .from(invoices)
-        .innerJoin(customers, eq(invoices.customerId, customers.id))
-        .where(
+        .innerJoin(
+          customers,
           and(
-            eq(invoices.tenantId, tId),
-            eq(invoices.docType, "invoice"),
-            gt(invoices.balanceCents, 0),
-            ne(invoices.status, "cancelled"),
+            eq(invoices.customerId, customers.id),
+            eq(invoices.tenantId, customers.tenantId),
           ),
-        ),
+        )
+        .where(openInvoicesWhere)
+        .orderBy(asc(invoices.dueDate), asc(invoices.id))
+        .limit(query.pageSize)
+        .offset(receivablesOffset),
+      getOpenPurchaseOrderStats(tId),
       db
         .select({
           id: purchaseOrders.id,
@@ -71,90 +147,59 @@ export const GET = withRequestScope(async function GET(request: Request) {
           vendorName: vendors.name,
         })
         .from(purchaseOrders)
-        .innerJoin(vendors, eq(purchaseOrders.vendorId, vendors.id))
-        .where(
+        .innerJoin(
+          vendors,
           and(
-            eq(purchaseOrders.tenantId, tId),
-            gt(purchaseOrders.balanceCents, 0),
-            ne(purchaseOrders.status, "cancelled"),
+            eq(purchaseOrders.vendorId, vendors.id),
+            eq(purchaseOrders.tenantId, vendors.tenantId),
           ),
-        ),
+        )
+        .where(openPoWhere)
+        .orderBy(asc(purchaseOrders.expectedDate), asc(purchaseOrders.id))
+        .limit(query.pageSize)
+        .offset(payablesOffset),
     ]);
 
-    const postedRows = txRows.filter((t) => t.status === "posted");
-    let totalIncomeCents = 0;
-    let totalExpenseCents = 0;
-    const monthlyMap = new Map<
-      string,
-      { incomeCents: number; expenseCents: number }
-    >();
-    const incomeByCat = new Map<string, number>();
-    const expenseByCat = new Map<string, number>();
-
-    for (const tx of postedRows) {
-      const ym = tx.transactionDate.slice(0, 7);
-      const bucket = monthlyMap.get(ym) || { incomeCents: 0, expenseCents: 0 };
-      if (tx.direction === "credit") {
-        totalIncomeCents += tx.amountCents;
-        bucket.incomeCents += tx.amountCents;
-        incomeByCat.set(
-          tx.category,
-          (incomeByCat.get(tx.category) || 0) + tx.amountCents,
-        );
-      } else {
-        totalExpenseCents += tx.amountCents;
-        bucket.expenseCents += tx.amountCents;
-        expenseByCat.set(
-          tx.category,
-          (expenseByCat.get(tx.category) || 0) + tx.amountCents,
-        );
-      }
-      monthlyMap.set(ym, bucket);
-    }
-
-    const monthlyReport = Array.from(monthlyMap.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([month, b]) => ({
-        month,
-        incomeCents: b.incomeCents,
-        expenseCents: b.expenseCents,
-        netCashFlowCents: b.incomeCents - b.expenseCents,
-        income: Math.round(b.incomeCents / 100),
-        expenses: Math.round(b.expenseCents / 100),
-        net: Math.round((b.incomeCents - b.expenseCents) / 100),
-      }));
-
-    let filtered = txRows;
-    if (direction !== "all")
-      filtered = filtered.filter((t) => t.direction === direction);
-    if (category !== "all")
-      filtered = filtered.filter((t) => t.category === category);
+    const monthlyReport = monthlyRows.map((bucket) => ({
+      month: bucket.month,
+      incomeCents: bucket.incomeCents,
+      expenseCents: bucket.expenseCents,
+      netCashFlowCents: bucket.incomeCents - bucket.expenseCents,
+      income: Math.round(bucket.incomeCents / 100),
+      expenses: Math.round(bucket.expenseCents / 100),
+      net: Math.round((bucket.incomeCents - bucket.expenseCents) / 100),
+    }));
 
     return NextResponse.json({
       currency: ctx.tenant.currency,
       summary: {
         payrollExcluded,
-        totalIncomeCents,
-        totalExpenseCents,
-        netProfitCents: totalIncomeCents - totalExpenseCents,
-        receivablesCents: receivableRows.reduce(
-          (s, r) => s + r.balanceCents,
-          0,
-        ),
-        payablesCents: payableRows.reduce((s, p) => s + p.balanceCents, 0),
+        totalIncomeCents: totals.incomeCents,
+        totalExpenseCents: totals.expenseCents,
+        netProfitCents: totals.incomeCents - totals.expenseCents,
+        receivablesCents: invoiceStats.balanceCents,
+        payablesCents: payableStats.balanceCents,
       },
-      profitAndLoss: {
-        incomeCategories: Array.from(incomeByCat.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map(([category, amountCents]) => ({ category, amountCents })),
-        expenseCategories: Array.from(expenseByCat.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map(([category, amountCents]) => ({ category, amountCents })),
-      },
+      profitAndLoss: { incomeCategories, expenseCategories },
       monthlyReport,
       receivables: receivableRows,
+      receivablesPagination: paginationMeta(
+        query.receivablesPage,
+        query.pageSize,
+        invoiceStats.count,
+      ),
       payables: payableRows,
-      transactions: filtered,
+      payablesPagination: paginationMeta(
+        query.payablesPage,
+        query.pageSize,
+        payableStats.count,
+      ),
+      transactions: txRows,
+      pagination: paginationMeta(
+        query.page,
+        query.pageSize,
+        countRows[0]?.count || 0,
+      ),
     });
   } catch (err) {
     return handleApiError(err);
