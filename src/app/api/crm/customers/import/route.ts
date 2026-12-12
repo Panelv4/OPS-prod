@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
 import { parse } from "csv-parse/sync";
 import { z } from "zod";
@@ -19,7 +20,7 @@ const row = z
       .transform((s) => s.toLowerCase()),
   })
   .strict();
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:write");
     const { csv, confirm } = z
@@ -94,4 +95,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

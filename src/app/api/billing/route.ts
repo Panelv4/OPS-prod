@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { count, desc, eq, sum } from "drizzle-orm";
@@ -13,7 +14,7 @@ import { handleApiError, requireAuth } from "@/lib/auth";
 import { DEFAULT_PLANS, effectivePlan } from "@/lib/plans";
 import { hostedBilling } from "@/lib/billing";
 import { readJson } from "@/lib/http";
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "workspace:billing");
     const t = ctx.tenantId;
@@ -73,7 +74,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 const actionSchema = z.discriminatedUnion("action", [
   z
     .object({
@@ -83,7 +84,7 @@ const actionSchema = z.discriminatedUnion("action", [
     .strict(),
   z.object({ action: z.literal("portal") }).strict(),
 ]);
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "workspace:billing");
     const body = actionSchema.parse(await readJson(request));
@@ -97,4 +98,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

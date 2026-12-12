@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -24,7 +25,7 @@ import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 import { formatMoney } from "@/lib/finance";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "ai:use");
 
@@ -62,7 +63,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const aiPostSchema = z.discriminatedUnion("action", [
   z.object({
@@ -81,7 +82,7 @@ const aiPostSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "ai:use");
 
@@ -354,4 +355,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

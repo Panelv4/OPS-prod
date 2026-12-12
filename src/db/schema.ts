@@ -10,7 +10,49 @@ import {
   index,
   uniqueIndex,
   foreignKey,
+  pgPolicy,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+
+const tenantExpression = sql`tenant_id = nullif(current_setting('opspilot.tenant_id', true), '')::integer`;
+function tenantPolicy() {
+  return pgPolicy("opspilot_tenant_isolation", {
+    for: "all",
+    using: tenantExpression,
+    withCheck: tenantExpression,
+  });
+}
+function membershipPolicies() {
+  return [
+    // Writes always require the active tenant; users cannot self-insert membership.
+    pgPolicy("opspilot_membership_tenant_write", {
+      for: "all",
+      using: tenantExpression,
+      withCheck: tenantExpression,
+    }),
+    // Login and workspace switching may read only the authenticated user's rows.
+    pgPolicy("opspilot_membership_self_read", {
+      for: "select",
+      using: sql`user_id = nullif(current_setting('opspilot.user_id', true), '')::integer`,
+    }),
+  ];
+}
+function userOwnedTenantPolicy() {
+  const expression = sql`tenant_id = nullif(current_setting('opspilot.tenant_id', true), '')::integer and user_id = nullif(current_setting('opspilot.user_id', true), '')::integer`;
+  return pgPolicy("opspilot_tenant_isolation", {
+    for: "all",
+    using: expression,
+    withCheck: expression,
+  });
+}
+function notificationReceiptPolicy() {
+  const expression = sql`user_id = nullif(current_setting('opspilot.user_id', true), '')::integer and exists (select 1 from notifications n where n.id = notification_id and n.tenant_id = nullif(current_setting('opspilot.tenant_id', true), '')::integer)`;
+  return pgPolicy("opspilot_tenant_isolation", {
+    for: "all",
+    using: expression,
+    withCheck: expression,
+  });
+}
 
 // ============================================================================
 // 1. IDENTITY, AUTHENTICATION & MULTI-TENANT WORKSPACES
@@ -157,10 +199,11 @@ export const workspaceMembers = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    ...membershipPolicies(),
     uniqueIndex("workspace_members_tenant_user_idx").on(t.tenantId, t.userId),
     index("workspace_members_user_idx").on(t.userId),
   ],
-);
+).enableRLS();
 
 export const workspaceInvitations = pgTable(
   "workspace_invitations",
@@ -182,10 +225,11 @@ export const workspaceInvitations = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     index("workspace_invitations_tenant_idx").on(t.tenantId),
     uniqueIndex("workspace_invitations_token_idx").on(t.tokenHash),
   ],
-);
+).enableRLS();
 
 export const sessions = pgTable(
   "sessions",
@@ -231,10 +275,11 @@ export const auditLogs = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     index("audit_logs_tenant_idx").on(t.tenantId),
     index("audit_logs_created_idx").on(t.tenantId, t.createdAt),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 2. CRM MODULE (CUSTOMERS, COMMUNICATIONS, LEADS & PIPELINE)
@@ -267,12 +312,13 @@ export const customers = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("customers_tenant_pair").on(t.tenantId, t.id),
 
     index("customers_tenant_idx").on(t.tenantId),
     index("customers_email_idx").on(t.tenantId, t.email),
   ],
-);
+).enableRLS();
 
 export const customerCommunications = pgTable(
   "customer_communications",
@@ -294,6 +340,7 @@ export const customerCommunications = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "customer_communications_customerId_tenant_fk",
       columns: [t.tenantId, t.customerId],
@@ -303,7 +350,7 @@ export const customerCommunications = pgTable(
     index("customer_comms_tenant_idx").on(t.tenantId),
     index("customer_comms_customer_idx").on(t.tenantId, t.customerId),
   ],
-);
+).enableRLS();
 
 export const leads = pgTable(
   "leads",
@@ -336,6 +383,7 @@ export const leads = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "leads_customerId_tenant_fk",
       columns: [t.tenantId, t.customerId],
@@ -345,7 +393,7 @@ export const leads = pgTable(
     index("leads_tenant_idx").on(t.tenantId),
     index("leads_stage_idx").on(t.tenantId, t.stage),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 3. VENDORS, INVENTORY & PROCUREMENT
@@ -373,10 +421,11 @@ export const vendors = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("vendors_tenant_pair").on(t.tenantId, t.id),
     index("vendors_tenant_idx").on(t.tenantId),
   ],
-);
+).enableRLS();
 
 export const products = pgTable(
   "products",
@@ -409,6 +458,7 @@ export const products = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("products_tenant_pair").on(t.tenantId, t.id),
     foreignKey({
       name: "products_vendorId_tenant_fk",
@@ -419,7 +469,7 @@ export const products = pgTable(
     index("products_tenant_idx").on(t.tenantId),
     uniqueIndex("products_tenant_sku_idx").on(t.tenantId, t.sku),
   ],
-);
+).enableRLS();
 
 export const stockMovements = pgTable(
   "stock_movements",
@@ -445,6 +495,7 @@ export const stockMovements = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "stock_movements_productId_tenant_fk",
       columns: [t.tenantId, t.productId],
@@ -454,7 +505,7 @@ export const stockMovements = pgTable(
     index("stock_movements_tenant_idx").on(t.tenantId),
     index("stock_movements_product_idx").on(t.tenantId, t.productId),
   ],
-);
+).enableRLS();
 
 export const purchaseOrders = pgTable(
   "purchase_orders",
@@ -490,6 +541,7 @@ export const purchaseOrders = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("purchase_orders_tenant_pair").on(t.tenantId, t.id),
     foreignKey({
       name: "purchase_orders_vendorId_tenant_fk",
@@ -500,7 +552,7 @@ export const purchaseOrders = pgTable(
     index("purchase_orders_tenant_idx").on(t.tenantId),
     uniqueIndex("purchase_orders_number_idx").on(t.tenantId, t.poNumber),
   ],
-);
+).enableRLS();
 
 export const purchaseOrderItems = pgTable(
   "purchase_order_items",
@@ -523,6 +575,7 @@ export const purchaseOrderItems = pgTable(
     lineTotalCents: bigint("line_total_cents", { mode: "number" }).notNull(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "purchase_order_items_purchaseOrderId_tenant_fk",
       columns: [t.tenantId, t.purchaseOrderId],
@@ -535,7 +588,7 @@ export const purchaseOrderItems = pgTable(
     }),
     index("po_items_po_idx").on(t.tenantId, t.purchaseOrderId),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 4. SALES, QUOTATIONS, ORDERS & INVOICING
@@ -583,6 +636,7 @@ export const invoices = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "invoices_project_tenant_fk",
       columns: [t.tenantId, t.projectId],
@@ -599,7 +653,7 @@ export const invoices = pgTable(
     index("invoices_tenant_idx").on(t.tenantId),
     uniqueIndex("invoices_number_idx").on(t.tenantId, t.invoiceNumber),
   ],
-);
+).enableRLS();
 
 export const invoiceItems = pgTable(
   "invoice_items",
@@ -627,6 +681,7 @@ export const invoiceItems = pgTable(
     lineTotalCents: bigint("line_total_cents", { mode: "number" }).notNull(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "invoice_items_invoiceId_tenant_fk",
       columns: [t.tenantId, t.invoiceId],
@@ -639,7 +694,7 @@ export const invoiceItems = pgTable(
     }),
     index("invoice_items_invoice_idx").on(t.tenantId, t.invoiceId),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 5. DOCUMENTS MANAGEMENT
@@ -673,10 +728,11 @@ export const documents = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("documents_tenant_pair").on(t.tenantId, t.id),
     index("documents_tenant_idx").on(t.tenantId),
   ],
-);
+).enableRLS();
 
 export const documentVersions = pgTable(
   "document_versions",
@@ -698,6 +754,7 @@ export const documentVersions = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "document_versions_documentId_tenant_fk",
       columns: [t.tenantId, t.documentId],
@@ -705,7 +762,7 @@ export const documentVersions = pgTable(
     }),
     index("doc_versions_doc_idx").on(t.tenantId, t.documentId),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 6. FINANCE & IMMUTABLE LEDGER
@@ -757,6 +814,7 @@ export const transactions = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "transactions_project_tenant_fk",
       columns: [t.tenantId, t.projectId],
@@ -793,7 +851,7 @@ export const transactions = pgTable(
     index("transactions_tenant_idx").on(t.tenantId),
     index("transactions_date_idx").on(t.tenantId, t.transactionDate),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 7. HRMS (EMPLOYEES, ATTENDANCE, LEAVE, JURISDICTION-AWARE PAYROLL)
@@ -839,6 +897,7 @@ export const employees = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("employees_tenant_pair").on(t.tenantId, t.id),
     foreignKey({
       name: "employees_documentId_tenant_fk",
@@ -849,7 +908,7 @@ export const employees = pgTable(
     index("employees_tenant_idx").on(t.tenantId),
     uniqueIndex("employees_code_idx").on(t.tenantId, t.employeeCode),
   ],
-);
+).enableRLS();
 
 export const attendanceRecords = pgTable(
   "attendance_records",
@@ -870,6 +929,7 @@ export const attendanceRecords = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "attendance_records_employeeId_tenant_fk",
       columns: [t.tenantId, t.employeeId],
@@ -879,7 +939,7 @@ export const attendanceRecords = pgTable(
     index("attendance_tenant_date_idx").on(t.tenantId, t.date),
     uniqueIndex("attendance_emp_date_idx").on(t.tenantId, t.employeeId, t.date),
   ],
-);
+).enableRLS();
 
 export const leaveRequests = pgTable(
   "leave_requests",
@@ -902,6 +962,7 @@ export const leaveRequests = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "leave_requests_employeeId_tenant_fk",
       columns: [t.tenantId, t.employeeId],
@@ -909,7 +970,7 @@ export const leaveRequests = pgTable(
     }),
     index("leave_requests_tenant_idx").on(t.tenantId),
   ],
-);
+).enableRLS();
 
 export const payrollRuns = pgTable(
   "payroll_runs",
@@ -941,6 +1002,7 @@ export const payrollRuns = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "payroll_runs_employeeId_tenant_fk",
       columns: [t.tenantId, t.employeeId],
@@ -959,7 +1021,7 @@ export const payrollRuns = pgTable(
       t.period,
     ),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 8. PROJECT & TASK MANAGEMENT
@@ -991,6 +1053,7 @@ export const projects = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("projects_tenant_pair").on(t.tenantId, t.id),
     foreignKey({
       name: "projects_customerId_tenant_fk",
@@ -999,7 +1062,7 @@ export const projects = pgTable(
     }),
     index("projects_tenant_idx").on(t.tenantId),
   ],
-);
+).enableRLS();
 
 export const tasks = pgTable(
   "tasks",
@@ -1031,6 +1094,7 @@ export const tasks = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("tasks_tenant_pair").on(t.tenantId, t.id),
     foreignKey({
       name: "tasks_projectId_tenant_fk",
@@ -1046,7 +1110,7 @@ export const tasks = pgTable(
     index("tasks_tenant_idx").on(t.tenantId),
     index("tasks_project_idx").on(t.tenantId, t.projectId),
   ],
-);
+).enableRLS();
 
 export const taskComments = pgTable(
   "task_comments",
@@ -1066,6 +1130,7 @@ export const taskComments = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "task_comments_taskId_tenant_fk",
       columns: [t.tenantId, t.taskId],
@@ -1073,7 +1138,7 @@ export const taskComments = pgTable(
     }),
     index("task_comments_task_idx").on(t.tenantId, t.taskId),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 9. WORKFLOW AUTOMATION ENGINE
@@ -1132,10 +1197,11 @@ export const workflows = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("workflows_tenant_pair").on(t.tenantId, t.id),
     index("workflows_tenant_idx").on(t.tenantId),
   ],
-);
+).enableRLS();
 
 export const workflowExecutions = pgTable(
   "workflow_executions",
@@ -1169,6 +1235,7 @@ export const workflowExecutions = pgTable(
     completedAt: timestamp("completed_at"),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "workflow_executions_workflowId_tenant_fk",
       columns: [t.tenantId, t.workflowId],
@@ -1178,7 +1245,7 @@ export const workflowExecutions = pgTable(
     index("workflow_exec_due_idx").on(t.status, t.runAfter),
     uniqueIndex("workflow_event_once_idx").on(t.workflowId, t.eventKey),
   ],
-);
+).enableRLS();
 
 // ============================================================================
 // 10. NOTIFICATIONS, OPSPILOT AI & BILLING
@@ -1203,8 +1270,9 @@ export const notifications = pgTable(
     emailQueued: boolean("email_queued").notNull().default(false),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
-  (t) => [index("notifications_tenant_idx").on(t.tenantId, t.isRead)],
-);
+  (t) => [
+    tenantPolicy(),index("notifications_tenant_idx").on(t.tenantId, t.isRead)],
+).enableRLS();
 
 export interface AiPendingAction {
   id: string;
@@ -1241,8 +1309,9 @@ export const aiMessages = pgTable(
     provider: text("provider").notNull().default("deterministic"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
-  (t) => [index("ai_messages_tenant_user_idx").on(t.tenantId, t.userId)],
-);
+  (t) => [
+    userOwnedTenantPolicy(),index("ai_messages_tenant_user_idx").on(t.tenantId, t.userId)],
+).enableRLS();
 
 export const billingEvents = pgTable(
   "billing_events",
@@ -1258,8 +1327,9 @@ export const billingEvents = pgTable(
     actorName: text("actor_name").notNull(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
-  (t) => [index("billing_events_tenant_idx").on(t.tenantId)],
-);
+  (t) => [
+    tenantPolicy(),index("billing_events_tenant_idx").on(t.tenantId)],
+).enableRLS();
 
 export const rateWindows = pgTable(
   "rate_windows",
@@ -1312,9 +1382,10 @@ export const subscriptionInvoices = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
+    tenantPolicy(),
     index("subscription_invoice_workspace_idx").on(t.tenantId, t.periodEnd),
   ],
-);
+).enableRLS();
 export const projectTime = pgTable(
   "project_time",
   {
@@ -1332,6 +1403,7 @@ export const projectTime = pgTable(
     workDate: text("work_date").notNull(),
   },
   (t) => [
+    tenantPolicy(),
     foreignKey({
       name: "project_time_projectId_tenant_fk",
       columns: [t.tenantId, t.projectId],
@@ -1339,7 +1411,7 @@ export const projectTime = pgTable(
     }),
     index("project_time_workspace_idx").on(t.tenantId, t.projectId),
   ],
-);
+).enableRLS();
 
 // Minimal product telemetry: no user identifiers, search terms, or financial values.
 export const workspaceActivity = pgTable(
@@ -1353,10 +1425,11 @@ export const workspaceActivity = pgTable(
     requests: integer("requests").notNull().default(1),
   },
   (t) => [
+    tenantPolicy(),
     uniqueIndex("workspace_activity_once_idx").on(t.tenantId, t.day, t.module),
     index("workspace_activity_day_idx").on(t.day),
   ],
-);
+).enableRLS();
 export const milestones = pgTable(
   "workspace_milestones",
   {
@@ -1366,8 +1439,9 @@ export const milestones = pgTable(
     step: text("step").notNull(),
     reachedAt: timestamp("reached_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("workspace_milestone_once_idx").on(t.tenantId, t.step)],
-);
+  (t) => [
+    tenantPolicy(),uniqueIndex("workspace_milestone_once_idx").on(t.tenantId, t.step)],
+).enableRLS();
 
 // A read receipt belongs to one user; a broadcast's state must not change for their teammates.
 export const notificationReads = pgTable(
@@ -1380,5 +1454,6 @@ export const notificationReads = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
   },
-  (t) => [uniqueIndex("notification_read_once").on(t.notificationId, t.userId)],
-);
+  (t) => [
+    notificationReceiptPolicy(),uniqueIndex("notification_read_once").on(t.notificationId, t.userId)],
+).enableRLS();

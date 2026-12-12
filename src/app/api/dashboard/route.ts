@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -47,7 +48,7 @@ function formatMonthShort(ym: string): string {
   });
 }
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "dashboard:view");
     const tId = ctx.tenantId;
@@ -321,4 +322,4 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

@@ -1,5 +1,11 @@
 # OpsPilot changes
 
+## Unreleased · 2026-12-12 · production-readiness transformation
+
+- Reproduced the architecture/security baseline and dependency audit (`0b3aac0`); applied compatible lockfile remediation (`c1992ee`). Production audit has zero findings; four moderate development-only Drizzle/esbuild advisories remain documented.
+- Added PostgreSQL RLS migrations 0007–0008 covering all 32 tenant-ID tables plus per-user notification receipts, server-bound request/worker scopes, pre-queue connection binding and pool/query timeouts. Added tenant-only membership writes and a narrow single-use invitation claim function without granting runtime `BYPASSRLS`.
+- Added direct catalog/RLS, forged-write, per-user, concurrent pool, saturated concurrent HTTP and fresh demo seed/isolation evidence in `docs/EVIDENCE_P0_01_RLS_2026-12-12.md`. Direct or session-pooled PostgreSQL is required; transaction/statement poolers are unsupported.
+
 ## Unreleased · 2026-11-18 · agency pilot candidate
 
 - Recovered the existing app from the supplied ZIP. Added a lockfile, local fonts, explicit PG migrations, build configuration, local stack definition and CI gates. Removed web-triggered DDL/seeding and credential-based public demos.

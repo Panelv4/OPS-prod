@@ -8,6 +8,7 @@ x-runtime: &runtime
   environment:
     DATABASE_URL: postgresql://opspilot_runtime:${OPSPILOT_RUNTIME_PASSWORD:?Set a random hex runtime password}@postgres:5432/${OPSPILOT_DB_NAME:-opspilot}
     OPSPILOT_SECRET_KEY: ${OPSPILOT_SECRET_KEY:?Generate with openssl rand -hex 32}
+    DB_POOL_MAX: ${DB_POOL_MAX:-8}
     APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
     SMTP_HOST: mailpit
     SMTP_PORT: '1025'

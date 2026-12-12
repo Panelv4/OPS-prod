@@ -1,37 +1,148 @@
 import "dotenv/config";
 import { pool } from "../src/db";
-// Operator-only aggregate dashboard. Never install an unscoped analytics API in a tenant workspace.
+import { withTenantScope } from "../src/db/tenant-context";
+
+const day = (d: Date) => d.toISOString().slice(0, 10);
+const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
+const week = (d: Date) => {
+  const utc = new Date(`${day(d)}T00:00:00.000Z`);
+  const shift = (utc.getUTCDay() + 6) % 7;
+  return day(addDays(utc, -shift));
+};
+
+/** Operator-only aggregate dashboard. RLS stays enforced; no bypass role is used. */
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error("Missing database");
   console.log(
     "OpsPilot · aggregate activation and retention (UTC; test payments are NOT MRR)",
   );
-  const queries = [
-    [
-      "Registration cohorts",
-      `select to_char(date_trunc('week',t.created_at),'YYYY-MM-DD') as week,count(*) as registrations,count(*) filter(where a.reached=4) as activated,count(*) filter(where exists(select 1 from workspace_activity d where d.tenant_id=t.id and d.module not in ('auth','workspace') and d.day::date >= current_date-6)) as active_last_7d from tenants t left join (select tenant_id,count(*) as reached from workspace_milestones group by tenant_id) a on a.tenant_id=t.id group by 1 order by 1 desc limit 12`,
-    ],
-    [
-      "Module adoption, last 7 days",
-      `select module,count(distinct tenant_id) as workspaces from workspace_activity where day::date >= current_date-6 group by module order by workspaces desc`,
-    ],
-    [
-      "Week-one return, mature cohorts",
-      `select to_char(date_trunc('week',t.created_at),'YYYY-MM-DD') as week,count(*) as eligible,count(*) filter(where exists(select from workspace_activity d where d.tenant_id=t.id and d.module not in ('auth','workspace') and d.day::date between t.created_at::date+7 and t.created_at::date+13)) as returned_week_two from tenants t where t.created_at::date <= current_date-14 group by 1 order by 1 desc limit 12`,
-    ],
-    [
-      "Sandbox only · not revenue",
-      `select count(*) as test_invoices,coalesce(sum(refunded_cents),0) as test_refunded_us_cents from subscription_invoices`,
-    ],
-    [
-      "Usage and delivery",
-      `select (select coalesce(sum(ai_tokens_used),0) from tenants where ai_usage_month=to_char(current_date,'YYYY-MM')) as ai_units_this_month,(select count(*) from mail_jobs where status='failed') as failed_deliveries,(select count(*) from workflow_executions where status='failed') as failed_workflows`,
-    ],
-  ];
-  for (const [title, query] of queries) {
-    console.log(title);
-    console.table((await pool.query(query)).rows);
+  const { rows: tenants } = await pool.query<{
+    id: number;
+    created_at: Date;
+    ai_tokens_used: number;
+    ai_usage_month: string | null;
+  }>("select id,created_at,ai_tokens_used,ai_usage_month from tenants");
+  const cohorts = new Map<
+    string,
+    {
+      week: string;
+      registrations: number;
+      activated: number;
+      active_last_7d: number;
+    }
+  >();
+  const mature = new Map<
+    string,
+    { week: string; eligible: number; returned_week_two: number }
+  >();
+  const modules = new Map<string, Set<number>>();
+  const cutoff = day(addDays(new Date(), -6));
+  let testInvoices = 0;
+  let testRefunded = 0;
+  let failedWorkflows = 0;
+
+  for (const tenant of tenants) {
+    await withTenantScope({ tenantId: tenant.id }, async () => {
+      const matureEligible = addDays(tenant.created_at, 14) <= new Date();
+      const activityStart = matureEligible
+        ? day(addDays(tenant.created_at, 7))
+        : day(tenant.created_at) > cutoff
+          ? day(tenant.created_at)
+          : cutoff;
+      const [m, activity, invoices, workflows] = await Promise.all([
+        pool.query<{ reached: string }>(
+          "select count(*)::text as reached from workspace_milestones",
+        ),
+        pool.query<{ day: string; module: string }>(
+          "select day,module from workspace_activity where day >= $1",
+          [activityStart],
+        ),
+        pool.query<{ count: string; refunded: string }>(
+          "select count(*)::text as count,coalesce(sum(refunded_cents),0)::text as refunded from subscription_invoices",
+        ),
+        pool.query<{ count: string }>(
+          "select count(*)::text as count from workflow_executions where status='failed'",
+        ),
+      ]);
+      const w = week(tenant.created_at);
+      const c = cohorts.get(w) || {
+        week: w,
+        registrations: 0,
+        activated: 0,
+        active_last_7d: 0,
+      };
+      c.registrations += 1;
+      if (Number(m.rows[0].reached) === 4) c.activated += 1;
+      const active = activity.rows.some(
+        (r) => r.day >= cutoff && !["auth", "workspace"].includes(r.module),
+      );
+      if (active) c.active_last_7d += 1;
+      cohorts.set(w, c);
+      for (const row of activity.rows) {
+        if (row.day < cutoff) continue;
+        const set = modules.get(row.module) || new Set<number>();
+        set.add(tenant.id);
+        modules.set(row.module, set);
+      }
+      if (matureEligible) {
+        const item = mature.get(w) || {
+          week: w,
+          eligible: 0,
+          returned_week_two: 0,
+        };
+        item.eligible += 1;
+        const start = day(addDays(tenant.created_at, 7));
+        const end = day(addDays(tenant.created_at, 13));
+        if (
+          activity.rows.some(
+            (r) =>
+              r.day >= start &&
+              r.day <= end &&
+              !["auth", "workspace"].includes(r.module),
+          )
+        )
+          item.returned_week_two += 1;
+        mature.set(w, item);
+      }
+      testInvoices += Number(invoices.rows[0].count);
+      testRefunded += Number(invoices.rows[0].refunded);
+      failedWorkflows += Number(workflows.rows[0].count);
+    });
   }
+  console.log("Registration cohorts");
+  console.table(
+    [...cohorts.values()]
+      .sort((a, b) => b.week.localeCompare(a.week))
+      .slice(0, 12),
+  );
+  console.log("Module adoption, last 7 days");
+  console.table(
+    [...modules.entries()]
+      .map(([module, ids]) => ({ module, workspaces: ids.size }))
+      .sort((a, b) => b.workspaces - a.workspaces),
+  );
+  console.log("Week-one return, mature cohorts");
+  console.table(
+    [...mature.values()].sort((a, b) => b.week.localeCompare(a.week)),
+  );
+  console.log("Sandbox only · not revenue");
+  console.table([
+    { test_invoices: testInvoices, test_refunded_us_cents: testRefunded },
+  ]);
+  const failedMail = await pool.query<{ count: string }>(
+    "select count(*)::text as count from mail_jobs where status='failed'",
+  );
+  const month = day(new Date()).slice(0, 7);
+  console.log("Usage and delivery");
+  console.table([
+    {
+      ai_units_this_month: tenants
+        .filter((t) => t.ai_usage_month === month)
+        .reduce((sum, t) => sum + t.ai_tokens_used, 0),
+      failed_deliveries: Number(failedMail.rows[0].count),
+      failed_workflows: failedWorkflows,
+    },
+  ]);
   console.log(
     "Paid conversion, live MRR, churn and actual infrastructure cost: unavailable until approved live settlement and provider cost imports.",
   );

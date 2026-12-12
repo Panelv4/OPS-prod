@@ -1,5 +1,6 @@
 import { fixtureCode, assertPrivateFixture } from "./fixture-mail";
 import { pool } from "../src/db";
+import { withTenantScope } from "../src/db/tenant-context";
 import assert from "node:assert/strict";
 import {
   applyPaymentToInvoice,
@@ -938,6 +939,46 @@ async function run() {
   // -------------------------------------------------------------------------
   // 6. AI PERMISSIONS, AUTOMATION APPROVAL GATE & COMMERCIAL BILLING
   // -------------------------------------------------------------------------
+  await test("Concurrent HTTP pool saturation preserves Tenant A/B request scope", async () => {
+    const createdB = await tenantB.request<{ customer: { id: number } }>(
+      "/api/crm/customers",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          name: "Concurrent B Fixture",
+          company: "Tenant B Concurrent",
+          email: `concurrent-b-${runTag}@example.test`,
+        }),
+      },
+    );
+    assert.equal(createdB.status, 201);
+    const customerBId = createdB.data.customer.id;
+    const responses = await Promise.all(
+      Array.from({ length: 64 }, (_, index) => {
+        const isA = index % 2 === 0;
+        const client = isA ? tenantA : tenantB;
+        const wantsOwn = index % 4 < 2;
+        const id = wantsOwn
+          ? isA
+            ? customerAId
+            : customerBId
+          : isA
+            ? customerBId
+            : customerAId;
+        return client.request<{ customer?: { id: number } }>(
+          `/api/crm/customers?id=${id}`,
+        ).then((response) => ({ response, isA, wantsOwn, id }));
+      }),
+    );
+    for (const { response, isA, wantsOwn, id } of responses) {
+      assert.equal(response.status, wantsOwn ? 200 : 404);
+      if (wantsOwn) {
+        assert.equal(response.data.customer?.id, id);
+        assert.equal(id, isA ? customerAId : customerBId);
+      }
+    }
+  });
+
   await test("API AI: Deterministic accuracy for Owner & permission restriction for Employee", async () => {
     const ownerAi = await tenantA.request<{
       assistantMessage: { content: string; toolsUsed: string[] };
@@ -1214,9 +1255,11 @@ async function run() {
       (await Promise.all([post(), post()])).map((r) => r.status).sort(),
       [200, 400],
     );
-    const ledger = await pool.query(
-      "select amount_cents from transactions where invoice_id=$1 and tenant_id=$2",
-      [id, tenantB.tenantId],
+    const ledger = await withTenantScope({ tenantId: tenantB.tenantId }, () =>
+      pool.query(
+        "select amount_cents from transactions where invoice_id=$1 and tenant_id=$2",
+        [id, tenantB.tenantId],
+      ),
     );
     assert.equal(ledger.rowCount, 1);
     assert.equal(Number(ledger.rows[0].amount_cents), 1000);
@@ -1252,9 +1295,11 @@ async function run() {
   });
   await test("Notification read receipts are per member, not one shared workspace bit", async () => {
     const noticeId = (
-      await pool.query(
-        "insert into notifications(tenant_id,title,message,link) values($1,'Fixture notice','Fixture only','/app') returning id",
-        [tenantA.tenantId],
+      await withTenantScope({ tenantId: tenantA.tenantId }, () =>
+        pool.query(
+          "insert into notifications(tenant_id,title,message,link) values($1,'Fixture notice','Fixture only','/app') returning id",
+          [tenantA.tenantId],
+        ),
       )
     ).rows[0].id;
     await tenantA.request("/api/notifications", {
@@ -1459,9 +1504,11 @@ async function run() {
     const qty = async () =>
       Number(
         (
-          await pool.query(
-            "select stock_quantity from products where tenant_id=$1 and id=$2",
-            [tenantA.tenantId, productAId],
+          await withTenantScope({ tenantId: tenantA.tenantId }, () =>
+            pool.query(
+              "select stock_quantity from products where tenant_id=$1 and id=$2",
+              [tenantA.tenantId, productAId],
+            ),
           )
         ).rows[0].stock_quantity,
       );

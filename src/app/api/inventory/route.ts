@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -10,7 +11,7 @@ import { sanitizeText } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
 import { dispatchWorkflowEvent } from "@/lib/automation";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "inventory:view");
     const tId = ctx.tenantId;
@@ -102,7 +103,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const createProductSchema = z.object({
   sku: z.string().min(2).max(50),
@@ -120,7 +121,7 @@ const createProductSchema = z.object({
   reorderLevel: z.number().int().min(0).default(10),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "inventory:write");
     const body = createProductSchema.parse(await readJson(request));
@@ -204,7 +205,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const adjustStockSchema = z.object({
   productId: z.number().int().positive(),
@@ -213,7 +214,7 @@ const adjustStockSchema = z.object({
   reason: z.string().min(2).max(240),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "inventory:adjust");
     const body = adjustStockSchema.parse(await readJson(request));
@@ -309,4 +310,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

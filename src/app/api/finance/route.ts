@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { canAccessDocument } from "@/lib/permissions";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
@@ -18,7 +19,7 @@ import { formatMoney, toCents } from "@/lib/finance";
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "finance:view");
     const tId = ctx.tenantId;
@@ -155,7 +156,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const createTxSchema = z.object({
   projectId: z.number().int().positive().nullable().optional(),
@@ -169,7 +170,7 @@ const createTxSchema = z.object({
   receiptDocumentId: z.number().int().positive().nullable().optional(),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "finance:write");
     const body = createTxSchema.parse(await readJson(request));
@@ -269,7 +270,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const reverseTxSchema = z.object({
   id: z.number().int().positive(),
@@ -280,7 +281,7 @@ const reverseTxSchema = z.object({
  * Historical financial transactions are NEVER silently overwritten or deleted.
  * Corrections post an auditable reversing entry and mark the original as `reversed`.
  */
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "finance:reverse");
     const body = reverseTxSchema.parse(await readJson(request));
@@ -366,4 +367,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

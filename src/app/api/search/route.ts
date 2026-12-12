@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
 import { and, eq, ilike, inArray, or } from "drizzle-orm";
 import { db } from "@/db";
@@ -29,7 +30,7 @@ export interface SearchHit {
   href: string;
 }
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const url = new URL(request.url);
@@ -289,4 +290,4 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -23,7 +24,7 @@ import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 import { dispatchWorkflowEvent } from "@/lib/automation";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request);
     if (
@@ -199,7 +200,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const hrmsPostSchema = z.discriminatedUnion("action", [
   z.object({
@@ -249,7 +250,7 @@ const hrmsPostSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = hrmsPostSchema.parse(await readJson(request));
@@ -569,7 +570,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const hrmsPatchSchema = z.discriminatedUnion("action", [
   z.object({
@@ -583,7 +584,7 @@ const hrmsPatchSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = hrmsPatchSchema.parse(await readJson(request));
@@ -754,4 +755,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

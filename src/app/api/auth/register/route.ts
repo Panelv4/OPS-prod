@@ -1,21 +1,16 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { isReservedDemoEmail } from "@/lib/demo";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, eq, gt } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import {
-  tenants,
-  users,
-  workspaceInvitations,
-  workspaceMembers,
-} from "@/db/schema";
+import { tenants, users, workspaceMembers } from "@/db/schema";
 import {
   generateSecureToken,
   getClientIp,
   hashPassword,
   sanitizeText,
-  sha256,
   validatePasswordStrength,
 } from "@/lib/security";
 import {
@@ -32,6 +27,8 @@ import { createNotification, recordAuditLog } from "@/lib/audit";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { queueVerification } from "@/lib/mail";
 import { checkCapacity } from "@/lib/entitlements";
+import { withTenantScope } from "@/db/tenant-context";
+import { claimWorkspaceInvitation } from "@/lib/invitations";
 
 const registerSchema = z.object({
   fullName: z.string().min(2).max(100),
@@ -56,7 +53,7 @@ function slugify(name: string): string {
   return `${base || "workspace"}-${suffix}`;
 }
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ip = getClientIp(request);
     const rl = await checkRateLimit(`register:${ip}`, 15, 60_000);
@@ -95,23 +92,12 @@ export async function POST(request: Request) {
       let role: typeof workspaceMembers.$inferSelect.role = "owner";
       let workspace;
       if (body.inviteCode?.trim()) {
-        const [invite] = await tx
-          .update(workspaceInvitations)
-          .set({ status: "accepted" })
-          .where(
-            and(
-              eq(
-                workspaceInvitations.tokenHash,
-                sha256(body.inviteCode.trim()),
-              ),
-              eq(workspaceInvitations.email, email),
-              eq(workspaceInvitations.status, "pending"),
-              gt(workspaceInvitations.expiresAt, new Date()),
-            ),
-          )
-          .returning();
+        const invite = await claimWorkspaceInvitation(
+          tx,
+          email,
+          body.inviteCode,
+        );
         if (!invite) throw new ApiError(400, "Invitation invalid or expired.");
-        await checkCapacity(tx, invite.tenantId, "seat");
         [workspace] = await tx
           .select()
           .from(tenants)
@@ -142,42 +128,47 @@ export async function POST(request: Request) {
           })
           .returning();
       }
-      await tx
-        .insert(workspaceMembers)
-        .values({
-          tenantId: workspace.id,
-          userId: user.id,
-          role,
-          title: role.replace("_", " "),
-        });
-      await queueVerification(user, tx);
-      await createNotification(
-        {
-          tenantId: workspace.id,
-          userId: user.id,
-          title: "Welcome to OpsPilot",
-          message: "Start with a customer, project and invoice.",
-          link: "/app",
+      const session = await withTenantScope(
+        { tenantId: workspace.id, userId: user.id },
+        async () => {
+          if (body.inviteCode?.trim())
+            await checkCapacity(tx, workspace.id, "seat");
+          await tx.insert(workspaceMembers).values({
+            tenantId: workspace.id,
+            userId: user.id,
+            role,
+            title: role.replace("_", " "),
+          });
+          await queueVerification(user, tx);
+          await createNotification(
+            {
+              tenantId: workspace.id,
+              userId: user.id,
+              title: "Welcome to OpsPilot",
+              message: "Start with a customer, project and invoice.",
+              link: "/app",
+            },
+            tx,
+          );
+          await recordAuditLog(
+            {
+              tenantId: workspace.id,
+              userId: user.id,
+              actorName: user.fullName,
+              action: "auth.registered",
+              module: "auth",
+              entityType: "user",
+              entityId: user.id,
+              summary: "",
+              ipAddress: ip,
+            },
+            tx,
+          );
+          return createSession(
+            { userId: user.id, tenantId: workspace.id, request },
+            tx,
+          );
         },
-        tx,
-      );
-      await recordAuditLog(
-        {
-          tenantId: workspace.id,
-          userId: user.id,
-          actorName: user.fullName,
-          action: "auth.registered",
-          module: "auth",
-          entityType: "user",
-          entityId: user.id,
-          summary: "",
-          ipAddress: ip,
-        },
-        tx,
-      );
-      const session = await createSession(
-        { userId: user.id, tenantId: workspace.id, request },
-        tx,
       );
       return {
         user,
@@ -202,4 +193,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

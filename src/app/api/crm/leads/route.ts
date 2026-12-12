@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -22,7 +23,7 @@ const stageEnum = z.enum([
 
 const priorityEnum = z.enum(["low", "medium", "high", "urgent"]);
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:view");
     const url = new URL(request.url);
@@ -85,7 +86,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const createLeadSchema = z.object({
   title: z.string().min(2).max(160),
@@ -103,7 +104,7 @@ const createLeadSchema = z.object({
   notes: z.string().max(1000).optional(),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:write");
     const body = createLeadSchema.parse(await readJson(request));
@@ -179,7 +180,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const patchLeadSchema = z.object({
   id: z.number().int().positive(),
@@ -193,7 +194,7 @@ const patchLeadSchema = z.object({
   convertToCustomer: z.boolean().optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:write");
     const body = patchLeadSchema.parse(await readJson(request));
@@ -258,9 +259,9 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
-export async function DELETE(request: Request) {
+export const DELETE = withRequestScope(async function DELETE(request: Request) {
   try {
     const ctx = await requireAuth(request, "crm:write");
     const url = new URL(request.url);
@@ -275,4 +276,4 @@ export async function DELETE(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

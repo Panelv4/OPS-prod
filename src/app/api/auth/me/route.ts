@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { notificationAudience, unreadBy } from "@/lib/notifications";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
@@ -30,7 +31,7 @@ import { queueVerification } from "@/lib/mail";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { recordAuditLog } from "@/lib/audit";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await getAuthContext(request);
     if (!ctx) {
@@ -102,7 +103,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const updateAccountSchema = z.object({
   fullName: z.string().min(2).max(100).optional(),
@@ -125,7 +126,7 @@ const updateAccountSchema = z.object({
     .optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request);
     const body = updateAccountSchema.parse(await readJson(request));
@@ -253,4 +254,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

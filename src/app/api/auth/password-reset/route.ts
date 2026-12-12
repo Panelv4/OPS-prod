@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -27,7 +28,7 @@ const resetSchema = z.discriminatedUnion("step", [
   }),
 ]);
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ip = getClientIp(request);
     const rl = await checkRateLimit(`pwd-reset:${ip}`, 10, 60_000);
@@ -111,4 +112,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

@@ -32,4 +32,6 @@ GRANT UPDATE ON
 TO opspilot_runtime;
 GRANT DELETE ON customers, documents, leads, mail_jobs, rate_windows, sessions, tasks, workflows TO opspilot_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_due_workflow_tenants() TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_claim_invitation(text, text) TO opspilot_runtime;
 COMMIT;

@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -5,7 +6,7 @@ import { sessions } from "@/db/schema";
 import { clearSessionCookie, requireAuth, handleApiError } from "@/lib/auth";
 import { recordAuditLog } from "@/lib/audit";
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request);
     await db.delete(sessions).where(eq(sessions.id, ctx.sessionId));
@@ -25,4 +26,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

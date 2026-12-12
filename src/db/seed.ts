@@ -2,6 +2,11 @@ import "dotenv/config";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  bindTenantScope,
+  withTenantScope,
+  withTenantScopeBoundary,
+} from "@/db/tenant-context";
+import {
   aiMessages,
   attendanceRecords,
   auditLogs,
@@ -53,10 +58,11 @@ function monthOffsetDate(monthsBack: number, day = 12): string {
   return d.toISOString().slice(0, 10);
 }
 
-export async function ensureSeeded(): Promise<{
-  seeded: boolean;
-  tenantId: number;
-}> {
+export const ensureSeeded = withTenantScopeBoundary(
+  async function ensureSeeded(): Promise<{
+    seeded: boolean;
+    tenantId: number;
+  }> {
   if (
     process.env.NODE_ENV === "production" ||
     process.env.OPSPILOT_SEED_DEMO !== "1" ||
@@ -195,8 +201,10 @@ export async function ensureSeeded(): Promise<{
     })
     .returning();
 
-  // 3. Memberships
-  await db.insert(workspaceMembers).values([
+  // 3. Memberships (writes require their server-verified tenant scope)
+  await withTenantScope(
+    { tenantId: meridian.id, userId: ownerUser.id },
+    () => db.insert(workspaceMembers).values([
     {
       tenantId: meridian.id,
       userId: ownerUser.id,
@@ -227,15 +235,22 @@ export async function ensureSeeded(): Promise<{
       role: "employee",
       title: "Product Engineer",
     },
+    ]),
+  );
+  await withTenantScope(
+    { tenantId: northstar.id, userId: secondOwner.id },
+    () => db.insert(workspaceMembers).values([
     {
       tenantId: northstar.id,
       userId: secondOwner.id,
       role: "owner",
       title: "Managing Partner",
     },
-  ]);
+    ]),
+  );
 
   const tId = meridian.id;
+  bindTenantScope(tId, ownerUser.id);
 
   // 4. CRM Customers
   const insertedCustomers = await db
@@ -317,17 +332,19 @@ export async function ensureSeeded(): Promise<{
     .returning();
 
   // Isolated customer for Northstar tenant
-  await db.insert(customers).values({
-    tenantId: northstar.id,
-    name: "confidential Northstar Client",
-    company: "Zenith Maritime Corp",
-    email: "ops@zenithmaritime.in",
-    customerType: "enterprise",
-    tags: ["Maritime"],
-    assignedUserId: secondOwner.id,
-    assignedName: secondOwner.fullName,
-    totalSpentCents: 50000000,
-  });
+  await withTenantScope({ tenantId: northstar.id, userId: secondOwner.id }, () =>
+    db.insert(customers).values({
+      tenantId: northstar.id,
+      name: "confidential Northstar Client",
+      company: "Zenith Maritime Corp",
+      email: "ops@zenithmaritime.in",
+      customerType: "enterprise",
+      tags: ["Maritime"],
+      assignedUserId: secondOwner.id,
+      assignedName: secondOwner.fullName,
+      totalSpentCents: 50000000,
+    }),
+  );
 
   // Customer communications
   await db.insert(customerCommunications).values([
@@ -1935,8 +1952,9 @@ export async function ensureSeeded(): Promise<{
     },
   ]);
 
-  return { seeded: true, tenantId: tId };
-}
+    return { seeded: true, tenantId: tId };
+  },
+);
 
 // Allow running directly via `npx tsx src/db/seed.ts`
 if (require.main === module) {

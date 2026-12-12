@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -97,7 +98,7 @@ async function postInvoiceStock(
   }
 }
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "sales:view");
     const url = new URL(request.url);
@@ -205,7 +206,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const createInvoiceSchema = z.object({
   projectId: z.number().int().positive().nullable().optional(),
@@ -233,7 +234,7 @@ const createInvoiceSchema = z.object({
     .min(1),
 });
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "sales:write");
     const body = createInvoiceSchema.parse(await readJson(request));
@@ -387,7 +388,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const patchInvoiceSchema = z.object({
   id: z.number().int().positive(),
@@ -405,7 +406,7 @@ const patchInvoiceSchema = z.object({
   reason: z.string().max(300).optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "sales:write");
     const body = patchInvoiceSchema.parse(await readJson(request));
@@ -772,4 +773,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

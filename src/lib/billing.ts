@@ -12,6 +12,7 @@ import {
 import { ApiError } from "./http";
 import { DEFAULT_PLANS, type PlanDefinition } from "./plans";
 import { enqueueMail } from "./mail";
+import { withTenantScope } from "@/db/tenant-context";
 
 // This release intentionally has NO live charging mode. Use a dedicated test account, endpoint and database.
 export const API_VERSION = "2025-02-24.acacia";
@@ -238,104 +239,105 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
       .where(eq(tenants.stripeCustomerId, customerId))
       .for("update");
     if (!tenant) return;
-    const inserted = await tx
-      .insert(gatewayEvents)
-      .values({ eventId: event.id, kind: event.type })
-      .onConflictDoNothing()
-      .returning();
-    if (!inserted.length) return;
-    if (event.type === "charge.refunded") {
-      await tx
-        .update(subscriptionInvoices)
-        .set({
-          refundedCents: sql`greatest(${subscriptionInvoices.refundedCents}, ${object.amount_refunded || 0})`,
-        })
-        .where(
-          and(
-            eq(subscriptionInvoices.tenantId, tenant.id),
-            eq(subscriptionInvoices.chargeId, object.id),
-          ),
-        );
-    }
-    // Persist historical invoices even when the paid event was delivered after the next renewal.
-    if (event.type === "invoice.paid") {
-      const inv = await stripe.invoices.retrieve(object.id, {
-        expand: ["charge"],
+    // Customer mapping is resolved server-side from the signed provider object.
+    return await withTenantScope({ tenantId: tenant.id }, async () => {
+      const inserted = await tx
+        .insert(gatewayEvents)
+        .values({ eventId: event.id, kind: event.type })
+        .onConflictDoNothing()
+        .returning();
+      if (!inserted.length) return;
+      if (event.type === "charge.refunded") {
+        await tx
+          .update(subscriptionInvoices)
+          .set({
+            refundedCents: sql`greatest(${subscriptionInvoices.refundedCents}, ${object.amount_refunded || 0})`,
+          })
+          .where(
+            and(
+              eq(subscriptionInvoices.tenantId, tenant.id),
+              eq(subscriptionInvoices.chargeId, object.id),
+            ),
+          );
+      }
+      // Persist historical invoices even when the paid event was delivered after the next renewal.
+      if (event.type === "invoice.paid") {
+        const inv = await stripe.invoices.retrieve(object.id, {
+          expand: ["charge"],
+        });
+        const p = paidPlan(inv, customerId, String(inv.subscription));
+        if (p) await recordPaidInvoice(tx, tenant.id, inv, p);
+      }
+      const list = await stripe.subscriptions.list({
+        customer: customerId,
+        status: "all",
+        limit: 100,
+        expand: ["data.latest_invoice.charge"],
       });
-      const p = paidPlan(inv, customerId, String(inv.subscription));
-      if (p) await recordPaidInvoice(tx, tenant.id, inv, p);
-    }
-    const list = await stripe.subscriptions.list({
-      customer: customerId,
-      status: "all",
-      limit: 100,
-      expand: ["data.latest_invoice.charge"],
-    });
-    const current = list.data.filter(
-      (s) => !["canceled", "incomplete_expired"].includes(s.status),
-    );
-    let plan = DEFAULT_PLANS[0];
-    let paidThrough: Date | null = null;
-    let status = current.length ? "payment_pending" : "canceled";
-    if (current.length === 1 && !list.has_more) {
-      const sub = current[0];
-      const inv = sub.latest_invoice;
-      if (
-        !sub.livemode &&
-        sub.status === "active" &&
-        inv &&
-        typeof inv !== "string"
-      ) {
-        const paid = paidPlan(inv, customerId, sub.id);
-        if (paid) {
-          const end = await recordPaidInvoice(tx, tenant.id, inv, paid);
-          if (end > new Date()) {
-            plan = paid;
-            paidThrough = end;
-            status = sub.cancel_at_period_end ? "canceling" : "active";
+      const current = list.data.filter(
+        (s) => !["canceled", "incomplete_expired"].includes(s.status),
+      );
+      let plan = DEFAULT_PLANS[0];
+      let paidThrough: Date | null = null;
+      let status = current.length ? "payment_pending" : "canceled";
+      if (current.length === 1 && !list.has_more) {
+        const sub = current[0];
+        const inv = sub.latest_invoice;
+        if (
+          !sub.livemode &&
+          sub.status === "active" &&
+          inv &&
+          typeof inv !== "string"
+        ) {
+          const paid = paidPlan(inv, customerId, sub.id);
+          if (paid) {
+            const end = await recordPaidInvoice(tx, tenant.id, inv, paid);
+            if (end > new Date()) {
+              plan = paid;
+              paidThrough = end;
+              status = sub.cancel_at_period_end ? "canceling" : "active";
+            }
           }
-        }
-      } else if (sub.status === "past_due") status = "past_due";
-    }
-    await tx
-      .update(tenants)
-      .set({
-        plan: plan.id,
-        paidThrough,
-        aiTokenLimit: plan.aiTokenLimit,
-        billingStatus: status,
-      })
-      .where(eq(tenants.id, tenant.id));
-    if (tenant.plan !== plan.id || tenant.billingStatus !== status) {
+        } else if (sub.status === "past_due") status = "past_due";
+      }
       await tx
-        .insert(billingEvents)
-        .values({
+        .update(tenants)
+        .set({
+          plan: plan.id,
+          paidThrough,
+          aiTokenLimit: plan.aiTokenLimit,
+          billingStatus: status,
+        })
+        .where(eq(tenants.id, tenant.id));
+      if (tenant.plan !== plan.id || tenant.billingStatus !== status) {
+        await tx.insert(billingEvents).values({
           tenantId: tenant.id,
           previousPlan: tenant.plan,
           newPlan: plan.id,
           actorName: "Stripe test mode",
           description: `Test subscription: ${plan.name} (${status})`,
         });
-      const owners = await tx
-        .select({ email: users.email })
-        .from(workspaceMembers)
-        .innerJoin(users, eq(users.id, workspaceMembers.userId))
-        .where(
-          and(
-            eq(workspaceMembers.tenantId, tenant.id),
-            eq(workspaceMembers.role, "owner"),
-            eq(workspaceMembers.status, "active"),
-            eq(users.emailVerified, true),
-          ),
-        );
-      for (const owner of owners)
-        await enqueueMail(
-          tx,
-          "billing",
-          owner.email,
-          "Your test subscription status changed. Sign in and review Billing.",
-          new Date(Date.now() + 86400_000),
-        );
-    }
+        const owners = await tx
+          .select({ email: users.email })
+          .from(workspaceMembers)
+          .innerJoin(users, eq(users.id, workspaceMembers.userId))
+          .where(
+            and(
+              eq(workspaceMembers.tenantId, tenant.id),
+              eq(workspaceMembers.role, "owner"),
+              eq(workspaceMembers.status, "active"),
+              eq(users.emailVerified, true),
+            ),
+          );
+        for (const owner of owners)
+          await enqueueMail(
+            tx,
+            "billing",
+            owner.email,
+            "Your test subscription status changed. Sign in and review Billing.",
+            new Date(Date.now() + 86400_000),
+          );
+      }
+    });
   });
 }

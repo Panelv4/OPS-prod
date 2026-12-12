@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -17,7 +18,7 @@ import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
 import { dispatchWorkflowEvent } from "@/lib/automation";
 
-export async function GET(request: Request) {
+export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "procurement:view");
     const tId = ctx.tenantId;
@@ -79,7 +80,7 @@ export async function GET(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const postProcurementSchema = z.discriminatedUnion("action", [
   z.object({
@@ -113,7 +114,7 @@ const postProcurementSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ctx = await requireAuth(request, "procurement:write");
     const body = postProcurementSchema.parse(await readJson(request));
@@ -248,7 +249,7 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});
 
 const patchPoSchema = z.object({
   id: z.number().int().positive(),
@@ -257,7 +258,7 @@ const patchPoSchema = z.object({
   amount: z.number().positive().optional(),
 });
 
-export async function PATCH(request: Request) {
+export const PATCH = withRequestScope(async function PATCH(request: Request) {
   try {
     const ctx = await requireAuth(request, "procurement:write");
     const body = patchPoSchema.parse(await readJson(request));
@@ -485,4 +486,4 @@ export async function PATCH(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

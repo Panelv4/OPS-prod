@@ -1,3 +1,4 @@
+import { withRequestScope } from "@/db/tenant-context";
 import { isReservedDemoEmail } from "@/lib/demo";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import {
 } from "@/lib/auth";
 import { readJson } from "@/lib/http";
 import { recordAuditLog } from "@/lib/audit";
+import { bindTenantScope, withTenantScope } from "@/db/tenant-context";
 
 const credentials = z
   .object({
@@ -23,7 +25,7 @@ const credentials = z
   .strict();
 // A fixed non-account bcrypt digest equalizes work for unknown identities.
 const dummy = "$2b$10$8cO50hW8FebTDmTNQ7bcsOihfF6cgT7t0G1GUly8pH8eB1nyW79d.";
-export async function POST(request: Request) {
+export const POST = withRequestScope(async function POST(request: Request) {
   try {
     const ip = getClientIp(request);
     if (!(await checkRateLimit(`login-ip:${ip}`, 60, 60_000)).allowed)
@@ -42,6 +44,7 @@ export async function POST(request: Request) {
     const valid = await verifyPassword(password, user?.passwordHash || dummy);
     if (!valid || !user || isReservedDemoEmail(email))
       throw new ApiError(401, "Invalid email or password.");
+    bindTenantScope(null, user.id);
     const [primary] = await db
       .select({
         tenantId: tenants.id,
@@ -68,18 +71,22 @@ export async function POST(request: Request) {
         .for("update");
       if (current.hash !== user.passwordHash)
         throw new ApiError(401, "Invalid email or password.");
-      await recordAuditLog(
-        {
-          tenantId: primary.tenantId,
-          userId: user.id,
-          actorName: user.fullName,
-          action: "auth.login",
-          module: "auth",
-          entityType: "session",
-          summary: "",
-          ipAddress: ip,
-        },
-        tx,
+      await withTenantScope(
+        { tenantId: primary.tenantId, userId: user.id },
+        () =>
+          recordAuditLog(
+            {
+              tenantId: primary.tenantId,
+              userId: user.id,
+              actorName: user.fullName,
+              action: "auth.login",
+              module: "auth",
+              entityType: "session",
+              summary: "",
+              ipAddress: ip,
+            },
+            tx,
+          ),
       );
       return createSession(
         { userId: user.id, tenantId: primary.tenantId, request },
@@ -103,4 +110,4 @@ export async function POST(request: Request) {
   } catch (err) {
     return handleApiError(err);
   }
-}
+});

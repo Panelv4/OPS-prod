@@ -10,7 +10,7 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "db:seed:demo": "tsx src/db/seed.ts",
     "worker": "tsx scripts/worker.ts",
-    "test": "tsx tests/opspilot.test.ts && tsx --test tests/launch.test.ts",
+    "test": "tsx tests/opspilot.test.ts && tsx --test tests/launch.test.ts && tsx --test tests/rls.test.ts",
     "metrics": "tsx scripts/metrics.ts",
     "test:compose": "bash scripts/rehearse-compose.sh",
     "test:browser": "tsx tests/browser.test.ts"
