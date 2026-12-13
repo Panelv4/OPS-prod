@@ -7,7 +7,7 @@
 | Operation                               | Identity / credential                                                                                              | Where it runs                                        |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
 | Account export or closure               | Signed-in user + current password + CSRF; closure also requires exact current email                                | Settings → Privacy & Data, or same-origin API        |
-| Active-workspace export                 | Signed-in verified member + current password + CSRF; every dataset is filtered by effective permissions/visibility | Settings → Privacy & Data, or same-origin API        |
+| Active-workspace export                 | Signed-in active member + current password + CSRF; every dataset is filtered by effective permissions/visibility | Settings → Privacy & Data, or same-origin API        |
 | Closing-workspace export / cancellation | Workspace **owner** + current password + CSRF; closure request also requires exact slug                            | Settings → Privacy & Data, or `/api/workspace*`      |
 | Legal-hold set/release                  | Reviewed `opspilot_migrator` SQL plus an external legal/ticket record                                              | One-shot operator environment only; no web API/grant |
 | Final workspace purge                   | `MIGRATOR_DATABASE_URL` for `opspilot_migrator`, exact confirmations and ticket reference                          | One-shot operator environment only; never web/worker |
@@ -25,7 +25,7 @@ All endpoints use same-origin JSON and require `x-csrf-token` unless noted. Sche
 | `POST /api/auth/delete`        | `{ "currentPassword": "…", "confirmationEmail": "person@example.test" }`                    | 5/hour/user                         | Tombstone/revocation summary; clears session cookie                                                                  |
 | `PATCH /api/workspace`         | `{ "action": "request_closure", "currentPassword": "…", "confirmationSlug": "exact-slug" }` | 5/hour/tenant for lifecycle actions | Enters 30-day `closing` state                                                                                        |
 | `PATCH /api/workspace`         | `{ "action": "cancel_closure", "currentPassword": "…" }`                                    | Same lifecycle throttle             | Returns workspace to `active`; does not restore cancelled work                                                       |
-| `PATCH /api/workspace/members` | `{ "action": "transfer_ownership", "memberId": 123, "currentPassword": "…" }`               | 5/hour/user                         | Active verified target becomes owner; caller becomes administrator; caller/target sessions for that workspace rotate |
+| `PATCH /api/workspace/members` | `{ "action": "transfer_ownership", "memberId": 123, "currentPassword": "…" }`               | 5/hour/user                         | Active target becomes owner; caller becomes administrator; caller/target sessions for that workspace rotate |
 
 ### NDJSON export contract (`opspilot-privacy-ndjson/v1`)
 
@@ -43,7 +43,7 @@ Exports exclude password/session/CSRF hashes, verification/reset/invitation secr
 ## 3. Individual account closure checklist
 
 1. Offer/confirm an export first when requested. Account closure is irreversible for that user ID.
-2. Identify every membership. If the user is the last active owner of any **active** workspace, closure returns 409. Transfer ownership to another active, email-verified member or request workspace closure first.
+2. Identify every membership. If the user is the last active owner of any **active** workspace, closure returns 409. Transfer ownership to another active member or request workspace closure first.
 3. Confirm with current password and exact email. On success the transaction:
    - marks all memberships `deleted` and deletes all user sessions;
    - revokes pending invitations addressed to that email across workspaces;

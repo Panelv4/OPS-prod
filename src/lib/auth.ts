@@ -344,20 +344,6 @@ export async function requireAuth(
   }
 
   if (
-    !ctx.user.emailVerified &&
-    ![
-      "/api/auth/me",
-      "/api/auth/logout",
-      "/api/auth/export",
-      "/api/auth/delete",
-    ].includes(new URL(request.url).pathname)
-  )
-    throw new ApiError(
-      403,
-      "Verify your email before accessing workspace data.",
-    );
-
-  if (
     requiredPermission &&
     !hasPermission(ctx.permissions, requiredPermission)
   ) {

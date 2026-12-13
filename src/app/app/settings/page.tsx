@@ -847,8 +847,7 @@ export default function SettingsPage() {
                       <td className="px-4 py-3">
                         {m.userId !== session.user.id &&
                         m.status === "active" &&
-                        m.accountStatus === "active" &&
-                        m.emailVerified ? (
+                        m.accountStatus === "active" ? (
                           <button
                             type="button"
                             className="op-btn-secondary px-2 py-1 text-[11px]"

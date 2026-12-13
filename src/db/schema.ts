@@ -98,6 +98,7 @@ export const users = pgTable(
     fullName: text("full_name").notNull(),
     phone: text("phone"),
     avatarUrl: text("avatar_url"),
+    // Legacy metadata only; mailbox verification is not required for access.
     emailVerified: boolean("email_verified").notNull().default(false),
     verificationTokenHash: text("verification_token_hash"),
     verificationExpiresAt: timestamp("verification_expires_at"),

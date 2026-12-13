@@ -178,15 +178,8 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           !(await verifyPassword(body.currentPassword!, current.passwordHash))
         )
           throw new ApiError(403, "Current password is incorrect.");
-        if (
-          !targetUser ||
-          targetUser.accountStatus !== "active" ||
-          !targetUser.emailVerified
-        )
-          throw new ApiError(
-            409,
-            "The new owner must have an active, email-verified account.",
-          );
+        if (!targetUser || targetUser.accountStatus !== "active")
+          throw new ApiError(409, "The new owner must have an active account.");
         const [tenant] = await tx
           .select({ id: tenants.id })
           .from(tenants)

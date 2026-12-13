@@ -5,7 +5,7 @@ import { POST as webhook } from "../src/app/api/billing/webhook/route";
 import { SMTPServer } from "smtp-server";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db, pool } from "../src/db";
 import {
   tenants,
@@ -272,19 +272,28 @@ tenantTest("Mail worker: real loopback SMTP, scrubbed delivery log, retry and te
     });
     const transport = smtpTransport()!;
     const recipientEmail = `mail-${tag}@example.test`;
-    const [recipient] = await db.insert(users).values({
-      email: recipientEmail,
-      passwordHash: "fixture-not-a-login",
-      fullName: "Mail Fixture",
-      emailVerified: true,
-    }).returning({ id: users.id });
-    await db.insert(workspaceMembers).values({ tenantId, userId: recipient.id, role: "employee" });
+    const [recipient] = await db
+      .insert(users)
+      .values({
+        email: recipientEmail,
+        passwordHash: "fixture-not-a-login",
+        fullName: "Mail Fixture",
+        emailVerified: false,
+      })
+      .returning({ id: users.id });
+    await db
+      .insert(workspaceMembers)
+      .values({ tenantId, userId: recipient.id, role: "employee" });
+    const eligibility = await db.execute<{ allowed: boolean }>(sql`
+      select public.opspilot_mail_delivery_allowed('verification', ${recipientEmail}, ${recipient.id}, ${tenantId}) as allowed
+    `);
+    assert.equal(eligibility.rows[0].allowed, false);
     const insert = async () =>
       (
         await db
           .insert(mailJobs)
           .values({
-            kind: "verification",
+            kind: "notification",
             payload: encryptSecret(
               JSON.stringify({
                 to: recipientEmail,
@@ -322,6 +331,31 @@ tenantTest("Mail worker: real loopback SMTP, scrubbed delivery log, retry and te
     await deliverMail(fail);
     assert.equal((await get(retry.id)).status, "failed");
     assert.equal((await get(retry.id)).payload, null);
+
+    const [legacy] = await db
+      .insert(mailJobs)
+      .values({
+        kind: "verification",
+        payload: encryptSecret(
+          JSON.stringify({ to: recipientEmail, text: "Legacy OTP" }),
+        ),
+        recipientHash: sha256(recipientEmail),
+        userId: recipient.id,
+        tenantId,
+        runAfter: new Date(0),
+        expiresAt: new Date(Date.now() + 60000),
+      })
+      .returning();
+    let sentLegacy = false;
+    await deliverMail(async () => {
+      sentLegacy = true;
+    });
+    assert.equal(sentLegacy, false);
+    const cancelled = await get(legacy.id);
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(cancelled.payload, null);
+    assert.equal(cancelled.recipientHash, null);
+    assert.ok(cancelled.finishedAt);
   } finally {
     await new Promise<void>((resolve) => server.close(resolve));
   }

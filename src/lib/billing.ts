@@ -326,7 +326,7 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
               eq(workspaceMembers.tenantId, tenant.id),
               eq(workspaceMembers.role, "owner"),
               eq(workspaceMembers.status, "active"),
-              eq(users.emailVerified, true),
+              eq(users.accountStatus, "active"),
             ),
           );
         for (const owner of owners)

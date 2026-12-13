@@ -68,16 +68,16 @@ function sessionClient(origin) {
     return data;
   };
 }
-async function verificationJobs(db) {
+async function recoveryJobs(db) {
   const { rows } = await db.query(
-    "select status, attempts, payload is null as scrubbed from mail_jobs where kind='verification'",
+    "select status, attempts, payload is null as scrubbed from mail_jobs where kind='recovery'",
   );
-  check(rows.length === 1, "Expected exactly one synthetic verification job");
+  check(rows.length === 1, "Expected exactly one synthetic recovery job");
   return rows[0];
 }
 function extractCode(text) {
   const code = String(text).match(/(?:^|\n)([a-f0-9]{48})\s*$/)?.[1];
-  check(code, "No verification code in captured SMTP message");
+  check(code, "No recovery code in captured SMTP message");
   return code;
 }
 async function fromMailpit(email) {
@@ -94,15 +94,15 @@ async function fromMailpit(email) {
     async () =>
       (await get("messages?limit=20")).messages.find(
         (m) =>
-          m.Subject === "OpsPilot · Verify your work email" &&
+          m.Subject === "OpsPilot · Password recovery" &&
           m.To?.some((to) => to.Address === email),
       ),
-    "No verification email in the private catcher",
+    "No recovery email in the private catcher",
   );
   const msg = await get("message/" + encodeURIComponent(match.ID));
   check(
     msg.To?.length === 1 && msg.To[0].Address === email,
-    "Unexpected verification recipient",
+    "Unexpected recovery recipient",
   );
   return extractCode(msg.Text);
 }
@@ -117,35 +117,40 @@ async function requireFresh(db) {
 async function enqueue(db, origin, creds) {
   const request = sessionClient(origin);
   const result = await request("POST", "/api/auth/register", 201, {
-    ...creds,
+    email: creds.email,
+    password: creds.password,
     fullName: "Rehearsal Owner",
     workspaceName: "Fictional Studio",
   });
   check(
-    result.emailVerificationPending === true,
-    "Signup did not require mailbox verification",
+    result.emailVerificationPending === false && result.user?.emailVerified === false,
+    "Signup should not require mailbox verification",
   );
-  await request("GET", "/api/dashboard", 403);
-  const job = await verificationJobs(db);
+  await request("GET", "/api/dashboard", 200);
+  const verification = await db.query("select count(*)::int as count from mail_jobs where kind='verification'");
+  check(verification.rows[0].count === 0, "Signup queued a verification email");
+  await request("POST", "/api/auth/password-reset", 200, {
+    step: "request", email: creds.email,
+  });
+  const job = await recoveryJobs(db);
   check(
     job.status === "queued" && job.attempts === 0 && !job.scrubbed,
-    "Expected queued mail while worker is offline",
+    "Expected queued recovery mail while worker is offline",
   );
   console.log(
-    "PASS signup persisted during worker downtime; unverified workspace access denied",
+    "PASS signup and dashboard work during worker downtime; no verification mail; recovery queued",
   );
 }
 async function finish(db, origin, creds, readCode) {
   const code = await readCode(creds.email);
   const request = sessionClient(origin);
-  await request("POST", "/api/auth/login", 200, creds);
-  const result = await request("PATCH", "/api/auth/me", 200, {
-    verificationToken: code,
+  await request("POST", "/api/auth/login", 200, { email: creds.email, password: creds.password });
+  await request("POST", "/api/auth/password-reset", 200, {
+    step: "confirm", token: code, newPassword: creds.newPassword,
   });
-  check(
-    result.user?.emailVerified === true,
-    "Mailbox verification did not complete",
-  );
+  await request("POST", "/api/auth/login", 200, {
+    email: creds.email, password: creds.newPassword,
+  });
   await request("GET", "/api/dashboard", 200);
   const billing = await request("GET", "/api/billing", 200);
   check(
@@ -159,14 +164,14 @@ async function finish(db, origin, creds, readCode) {
   });
   check(
     added.add === 1 && added.confirmed === true,
-    "Verified owner could not import a fictional client",
+    "Owner could not import a fictional client",
   );
   await eventually(async () => {
-    const job = await verificationJobs(db);
+    const job = await recoveryJobs(db);
     return job.status === "sent" && job.attempts === 1 && job.scrubbed;
   }, "Expected one successful delivery with terminal payload scrubbed");
   console.log(
-    "PASS delivered mailbox code verified the owner; CRM write, free billing and scrubbed outbox confirmed",
+    "PASS delivered recovery code, CRM write, free billing and scrubbed outbox confirmed",
   );
 }
 
@@ -291,6 +296,7 @@ async function main() {
     const creds = {
       email: `fixture-${key.slice(0, 16)}@example.test`,
       password: `Aa9-${key}`,
+      newPassword: `Aa8-${key}`,
     };
     if (phase !== "verify") await requireFresh(db); // Before even starting a one-shot worker.
     if (phase === "native-mail") await nativeMail(db, origin.origin, creds);

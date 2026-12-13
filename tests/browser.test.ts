@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { assertPrivateFixture, fixtureCode } from "./fixture-mail";
+import { assertPrivateFixture } from "./fixture-mail";
 import { pool } from "../src/db";
 
 async function main() {
@@ -55,25 +55,23 @@ async function main() {
     console.log("PASS mobile demo, disposable state, local theme and width");
     await page.getByRole("link", { name: "Create an empty workspace" }).click();
     const email = `browser-${randomUUID()}@example.test`;
+    const password = `Local9A-${randomUUID()}`;
     await page.getByLabel("Full Name").fill("Browser Fixture");
     await page.getByLabel("Work Email").fill(email);
-    await page.getByLabel("Password").fill(`Local9A-${randomUUID()}`);
+    await page.getByLabel("Password").fill(password);
     await page.getByLabel("Business / Workspace Name").fill("Browser Studio");
     await page.getByRole("button", { name: "Launch Workspace" }).click();
     await page
-      .getByRole("heading", { name: "Verify your work email" })
-      .waitFor();
-    await page
-      .getByLabel("Email code")
-      .fill(await fixtureCode("verification", email));
-    await page.getByText("Verify and open workspace").click();
-    await page
       .getByRole("heading", { name: /Your first client engagement/ })
       .waitFor();
+    assert.equal(
+      await page.getByRole("heading", { name: "Verify your work email" }).count(),
+      0,
+    );
     await page.getByRole("button", { name: "Open navigation" }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
     console.log(
-      "PASS UI registration, required verification, mobile navigation and setup",
+      "PASS UI registration without OTP, mobile navigation and setup",
     );
     await page.goto(`${base}/app/crm`);
     await page.getByRole("button", { name: "Import CSV" }).click();
@@ -152,6 +150,17 @@ async function main() {
     console.log(
       "PASS linked client → project → logged time → invoice → recorded collection",
     );
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByRole("heading", { name: "Sign in to OpsPilot" }).waitFor();
+    await page.getByLabel("Work Email").fill(email);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("heading", { name: "Good day, Browser" }).waitFor();
+    assert.equal(
+      await page.getByRole("heading", { name: "Verify your work email" }).count(),
+      0,
+    );
+    console.log("PASS existing unverified account signs back in without OTP");
     assert.deepEqual(errors, []);
     console.log(
       "PASS CSV review + commit, persisted checklist, deep link, keyboard dialogs; no page exceptions",

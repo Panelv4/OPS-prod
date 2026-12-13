@@ -23,12 +23,9 @@ import {
 import {
   hashPassword,
   sanitizeText,
-  sha256,
   validatePasswordStrength,
   verifyPassword,
 } from "@/lib/security";
-import { queueVerification } from "@/lib/mail";
-import { checkRateLimit } from "@/lib/rate-limit";
 import { recordAuditLog } from "@/lib/audit";
 
 export const GET = withRequestScope(async function GET(request: Request) {
@@ -38,16 +35,6 @@ export const GET = withRequestScope(async function GET(request: Request) {
       return NextResponse.json({ authenticated: false }, { status: 401 });
     }
 
-    // Until mailbox verification, return only the identity data used by the verification screen.
-    if (!ctx.user.emailVerified)
-      return NextResponse.json({
-        authenticated: true,
-        user: ctx.user,
-        csrfToken: ctx.csrfToken,
-        permissions: [],
-        workspaces: [],
-        unreadNotifications: 0,
-      });
     const userWorkspaces = await db
       .select({
         tenantId: tenants.id,
@@ -158,35 +145,8 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
       if (body.notificationPrefs)
         updates.notificationPrefs = body.notificationPrefs;
 
-      if (body.resendVerification && !fullUser.emailVerified) {
-        if (
-          !(await checkRateLimit(`verification:${fullUser.id}`, 3, 600_000))
-            .allowed
-        )
-          throw new ApiError(
-            429,
-            "Please wait before requesting another code.",
-          );
-        await queueVerification(fullUser, tx, ctx.tenantId);
-        return NextResponse.json({ ok: true });
-      }
-      if (body.verificationToken) {
-        const hashed = sha256(body.verificationToken.trim());
-        if (
-          fullUser.verificationExpiresAt &&
-          fullUser.verificationExpiresAt > new Date() &&
-          fullUser.verificationTokenHash &&
-          hashed === fullUser.verificationTokenHash
-        ) {
-          updates.emailVerified = true;
-          updates.verificationTokenHash = null;
-          updates.verificationExpiresAt = null;
-        } else {
-          return NextResponse.json(
-            { error: "Invalid email verification token." },
-            { status: 400 },
-          );
-        }
+      if (body.verificationToken || body.resendVerification) {
+        throw new ApiError(410, "Email verification is no longer required.");
       }
 
       if (body.newPassword) {
@@ -241,10 +201,8 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           notificationPrefs: users.notificationPrefs,
         });
 
-      if (body.newPassword || body.verificationToken) {
-        if (body.newPassword)
-          await tx.delete(sessions).where(eq(sessions.userId, ctx.user.id));
-        else await tx.delete(sessions).where(eq(sessions.id, ctx.sessionId));
+      if (body.newPassword) {
+        await tx.delete(sessions).where(eq(sessions.userId, ctx.user.id));
         const fresh = await createSession(
           { userId: ctx.user.id, tenantId: ctx.tenantId, request },
           tx,

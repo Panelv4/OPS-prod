@@ -12,6 +12,7 @@ import {
   decryptSecret,
   encryptSecret,
   hashPassword,
+  sha256,
   validatePasswordStrength,
   validateUploadFile,
   verifyPassword,
@@ -36,14 +37,19 @@ async function test(name: string, fn: () => Promise<void> | void) {
   }
 }
 
-async function verify(client: TestClient, email: string) {
-  const res = await client.request("/api/auth/me", {
-    method: "PATCH",
-    body: JSON.stringify({
-      verificationToken: await fixtureCode("verification", email),
-    }),
-  });
+async function assertSession(client: TestClient, email: string) {
+  const res = await client.request<{
+    authenticated: boolean;
+    user: { email: string; emailVerified: boolean };
+    workspaces: unknown[];
+    permissions: string[];
+  }>("/api/auth/me");
   assert.equal(res.status, 200);
+  assert.equal(res.data.authenticated, true);
+  assert.equal(res.data.user.email, email);
+  assert.equal(res.data.user.emailVerified, false);
+  assert.ok(res.data.workspaces.length > 0);
+  assert.ok(res.data.permissions.includes("dashboard:view"));
 }
 async function run() {
   assertPrivateFixture();
@@ -197,7 +203,10 @@ async function run() {
   const empEmailA = `emp-${runTag}@tenant-a.test`;
 
   await test("API Auth: Register isolated Tenant A and Tenant B workspaces", async () => {
-    const resA = await tenantA.request("/api/auth/register", {
+    const resA = await tenantA.request<{
+      emailVerificationPending: boolean;
+      user: { emailVerified: boolean };
+    }>("/api/auth/register", {
       method: "POST",
       body: JSON.stringify({
         fullName: "Alpha Founder",
@@ -215,8 +224,15 @@ async function run() {
         !("verificationTokenPreview" in resA.data),
     );
     assert.match(resA.raw.headers.get("set-cookie")!, /HttpOnly/i);
-    assert.equal((await tenantA.request("/api/dashboard")).status, 403);
-    await verify(tenantA, emailA);
+    assert.equal(resA.data.emailVerificationPending, false);
+    assert.equal(resA.data.user.emailVerified, false);
+    assert.equal((await tenantA.request("/api/dashboard")).status, 200);
+    await assertSession(tenantA, emailA);
+    const queued = await pool.query(
+      "select count(*)::int as count from mail_jobs where kind='verification' and recipient_hash=$1",
+      [sha256(emailA)],
+    );
+    assert.equal(queued.rows[0].count, 0);
 
     const resB = await tenantB.request("/api/auth/register", {
       method: "POST",
@@ -230,8 +246,45 @@ async function run() {
       }),
     });
     assert.equal(resB.status, 201);
-    await verify(tenantB, emailB);
+    await assertSession(tenantB, emailB);
     assert.notEqual(tenantA.tenantId, tenantB.tenantId);
+  });
+
+  await test("API Auth: Existing unverified accounts sign in; retired OTP endpoint does not send mail", async () => {
+    const login = makeClient();
+    const signedIn = await login.request<{ user: { emailVerified: boolean } }>(
+      "/api/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify({ email: emailA, password: "AlphaPass!2026" }),
+      },
+    );
+    assert.equal(signedIn.status, 200);
+    assert.equal(signedIn.data.user.emailVerified, false);
+    assert.equal((await login.request("/api/dashboard")).status, 200);
+    for (const body of [
+      { verificationToken: "obsolete" },
+      { resendVerification: true },
+    ]) {
+      const retired = await login.request("/api/auth/me", {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+      assert.equal(retired.status, 410);
+      assert.equal(
+        retired.data.error,
+        "Email verification is no longer required.",
+      );
+    }
+    const queued = await pool.query(
+      "select count(*)::int as count from mail_jobs where kind='verification' and recipient_hash=$1",
+      [sha256(emailA)],
+    );
+    assert.equal(queued.rows[0].count, 0);
+    assert.equal(
+      (await login.request("/api/auth/logout", { method: "POST" })).status,
+      200,
+    );
   });
 
   await test("Security: Reject unauthenticated access (401) and missing CSRF (403)", async () => {
@@ -288,7 +341,7 @@ async function run() {
       }),
     });
     assert.equal(join.status, 201);
-    await verify(employeeClient, empEmailA);
+    await assertSession(employeeClient, empEmailA);
     assert.equal(employeeClient.tenantId, tenantA.tenantId);
 
     // Employee MUST be blocked from Finance & Billing
@@ -1308,7 +1361,7 @@ async function run() {
     assert.equal(owner.data.role, "owner");
     assert.equal((await tenantA.request("/api/billing")).status, 200);
   });
-  await test("API Billing & Auth Logout: unverified plan changes rejected; CSRF required", async () => {
+  await test("API Billing & Auth Logout: plan changes disabled in off mode; CSRF required", async () => {
     const up1 = await tenantA.request("/api/billing", {
       method: "POST",
       body: JSON.stringify({ action: "change_plan", plan: "starter" }),
@@ -1486,7 +1539,7 @@ async function run() {
     assert.equal((await change("cancel")).status, 409);
     assert.equal(await qty(), initial);
   });
-  await test("Existing verified account can join only with its own unexpired invitation; rotation invalidates the prior cookie", async () => {
+  await test("Existing account can join only with its own unexpired invitation; rotation invalidates the prior cookie", async () => {
     // Use a separate fresh login so neither owner loses their primary test client.
     const alt = makeClient();
     assert.equal(

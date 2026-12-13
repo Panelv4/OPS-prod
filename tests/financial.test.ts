@@ -27,14 +27,19 @@ function pgCode(error: unknown): string | undefined {
   return e?.cause?.code || e?.code;
 }
 
-async function verify(client: TestClient, email: string) {
-  const res = await client.request("/api/auth/me", {
-    method: "PATCH",
-    body: JSON.stringify({
-      verificationToken: await fixtureCode("verification", email),
-    }),
-  });
+async function assertSession(client: TestClient, email: string) {
+  const res = await client.request<{
+    authenticated: boolean;
+    user: { email: string; emailVerified: boolean };
+    workspaces: unknown[];
+    permissions: string[];
+  }>("/api/auth/me");
   assert.equal(res.status, 200);
+  assert.equal(res.data.authenticated, true);
+  assert.equal(res.data.user.email, email);
+  assert.equal(res.data.user.emailVerified, false);
+  assert.ok(res.data.workspaces.length > 0);
+  assert.ok(res.data.permissions.includes("dashboard:view"));
 }
 
 async function registerOwner(
@@ -54,7 +59,7 @@ async function registerOwner(
     }),
   });
   assert.equal(res.status, 201);
-  await verify(client, email);
+  await assertSession(client, email);
 }
 
 async function inTenant<T>(work: () => Promise<T>): Promise<T> {
@@ -114,7 +119,7 @@ before(async () => {
     }),
   });
   assert.equal(joined.status, 201);
-  await verify(manager, managerEmail);
+  await assertSession(manager, managerEmail);
   assert.equal(manager.tenantId, owner.tenantId);
 
   const customer = await owner.request<{ customer: { id: number } }>(

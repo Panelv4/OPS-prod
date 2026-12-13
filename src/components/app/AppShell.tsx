@@ -34,8 +34,6 @@ import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import { Modal } from "@/components/ui/primitives";
 import { clearClientSession } from "@/lib/client-session";
 
-import { VerifyEmail } from "./VerifyEmail";
-
 interface NavItem {
   href: string;
   label: string;
@@ -333,9 +331,6 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
-
-  if (!session.user.emailVerified)
-    return <VerifyEmail onLogout={handleLogout} />;
 
   if (isPrintRoute && !isClosing) {
     return <>{children}</>;

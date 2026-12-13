@@ -15,4 +15,4 @@
 
 **Capterra draft:** primary audience 5–30-person service teams; “track work, issue an invoice, record collections.” Include honest pricing availability, actual support hours and security/contact details only after verified. Do not assert availability of a client portal, OCR or accounting sync.
 
-**Launch-day checklist after approval:** verify DNS/TLS/mail/backup, published privacy/contact and region; sample signup/verification/role permissions; real test settlement in isolated gateway environment, no live test charge; one founder on support, one triaging; pause signups if isolation/queue failures. No automated posts, votes, reviews or contacts. Review qualified activations and support load after one week, not ranking.
+**Launch-day checklist after approval:** verify DNS/TLS/mail/backup, published privacy/contact and region; sample signup without OTP and role permissions; real test settlement in isolated gateway environment, no live test charge; one founder on support, one triaging; pause signups if isolation/queue failures. No automated posts, votes, reviews or contacts. Review qualified activations and support load after one week, not ranking.

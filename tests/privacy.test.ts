@@ -66,14 +66,19 @@ function newClient(): TestClient {
   return client;
 }
 
-async function verify(client: TestClient, email: string) {
-  const response = await client.request("/api/auth/me", {
-    method: "PATCH",
-    body: JSON.stringify({
-      verificationToken: await fixtureCode("verification", email),
-    }),
-  });
+async function assertSession(client: TestClient, email: string) {
+  const response = await client.request<{
+    authenticated: boolean;
+    user: { email: string; emailVerified: boolean };
+    workspaces: unknown[];
+    permissions: string[];
+  }>("/api/auth/me");
   assert.equal(response.status, 200);
+  assert.equal(response.data.authenticated, true);
+  assert.equal(response.data.user.email, email);
+  assert.equal(response.data.user.emailVerified, false);
+  assert.ok(response.data.workspaces.length > 0);
+  assert.ok(response.data.permissions.includes("dashboard:view"));
 }
 
 async function register(
@@ -93,7 +98,7 @@ async function register(
     }),
   });
   assert.equal(response.status, 201, JSON.stringify(response.data));
-  await verify(client, email);
+  await assertSession(client, email);
 }
 
 async function inviteMember(
@@ -659,6 +664,11 @@ test("Account closure: rollback injection, sole-owner guard, transfer, revocatio
     "manager",
   );
   const accountId = await userId(email);
+  assert.equal(
+    (await memberA.request<{ user: { emailVerified: boolean } }>("/api/auth/me"))
+      .data.user.emailVerified,
+    false,
+  );
   const memberRowsA = await withTenantScope({ tenantId: tenantA }, () =>
     db
       .select()

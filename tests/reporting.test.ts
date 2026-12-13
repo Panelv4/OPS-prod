@@ -93,14 +93,19 @@ interface AiPayload {
   };
 }
 
-async function verify(client: TestClient, email: string) {
-  const response = await client.request("/api/auth/me", {
-    method: "PATCH",
-    body: JSON.stringify({
-      verificationToken: await fixtureCode("verification", email),
-    }),
-  });
+async function assertSession(client: TestClient, email: string) {
+  const response = await client.request<{
+    authenticated: boolean;
+    user: { email: string; emailVerified: boolean };
+    workspaces: unknown[];
+    permissions: string[];
+  }>("/api/auth/me");
   assert.equal(response.status, 200);
+  assert.equal(response.data.authenticated, true);
+  assert.equal(response.data.user.email, email);
+  assert.equal(response.data.user.emailVerified, false);
+  assert.ok(response.data.workspaces.length > 0);
+  assert.ok(response.data.permissions.includes("dashboard:view"));
 }
 
 async function inTenant<T>(work: () => Promise<T>): Promise<T> {
@@ -164,7 +169,7 @@ before(async () => {
     }),
   });
   assert.equal(registered.status, 201);
-  await verify(owner, ownerEmail);
+  await assertSession(owner, ownerEmail);
 
   const invitation = await owner.request("/api/workspace/members", {
     method: "POST",
@@ -181,7 +186,7 @@ before(async () => {
     }),
   });
   assert.equal(joined.status, 201);
-  await verify(manager, managerEmail);
+  await assertSession(manager, managerEmail);
 
   const customer = await owner.request<{ customer: { id: number } }>(
     "/api/crm/customers",
