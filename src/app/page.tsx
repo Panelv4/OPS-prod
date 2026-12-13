@@ -114,7 +114,7 @@ export default function LandingPage() {
               Pricing
             </a>
             <Link
-              href="/white-label"
+              href="/agency-workspace"
               className="hover:text-slate-900 dark:hover:text-white"
             >
               White-label
@@ -177,6 +177,12 @@ export default function LandingPage() {
             <p className="mt-4 text-xs text-slate-500 dark:text-slate-500">
               Local preview · Use fictional data only · No live charges
             </p>
+            <Link
+              href="/agency-workspace"
+              className="mt-4 inline-block text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-400"
+            >
+              Looking for a white-label agency workspace?
+            </Link>
           </div>
 
           {/* Crisp Executive Architecture Preview Window */}
@@ -454,7 +460,7 @@ export default function LandingPage() {
               Explore sample workspace
             </Link>
             <Link
-              href="/white-label"
+              href="/agency-workspace"
               className="hover:text-slate-900 dark:hover:text-white"
             >
               White-label workspaces

@@ -7,6 +7,8 @@ import {
   workspaceBrandInitials,
 } from "../src/components/brand/OpsPilotLogo";
 import WhiteLabelPage from "../src/app/white-label/page";
+import AgencyWorkspacePage, { metadata as agencyMetadata } from "../src/app/agency-workspace/page";
+import LandingPage from "../src/app/page";
 
 function logo(brandName?: string | null, truncate = false) {
   return renderToStaticMarkup(
@@ -60,4 +62,25 @@ test("white-label enquiry page links to the demo and mail without claiming live 
   assert.match(markup, /href="mailto:OpsPilot\.admin@gmail\.com\?subject=White-label%20workspace%20enquiry"/);
   assert.match(markup, /No live checkout on this page/);
   assert.match(markup, /No external client portal/);
+});
+
+test("the public agency URL and legacy white-label URL serve the same enquiry page", async () => {
+  const original = renderToStaticMarkup(React.createElement(WhiteLabelPage));
+  const alias = renderToStaticMarkup(React.createElement(AgencyWorkspacePage));
+  assert.equal(alias, original);
+  assert.equal(agencyMetadata.title, "White-label agency workspace | OpsPilot");
+  const configPath = "../next.config.mjs";
+  const nextConfig = (await import(configPath)).default as {
+    rewrites: () => Promise<{ beforeFiles: { source: string; destination: string }[] }>;
+  };
+  const rules = await nextConfig.rewrites();
+  assert.deepEqual(rules.beforeFiles, [
+    { source: "/white-label", destination: "/agency-workspace" },
+  ]);
+});
+
+test("homepage exposes the working agency URL in navigation, hero and footer", () => {
+  const markup = renderToStaticMarkup(React.createElement(LandingPage));
+  assert.match(markup, /href="\/agency-workspace"[^>]*>Looking for a white-label agency workspace\?/);
+  assert.equal((markup.match(/href="\/agency-workspace"/g) || []).length, 3);
 });

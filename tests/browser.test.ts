@@ -41,7 +41,11 @@ async function main() {
     await page
       .getByRole("link", { name: "Looking for a white-label agency workspace?" })
       .click();
+    assert.equal(new URL(page.url()).pathname, "/agency-workspace");
     await page.getByRole("heading", { name: /Your agency’s name/ }).waitFor();
+    const legacy = await page.request.get(`${base}/white-label`);
+    assert.equal(legacy.status(), 200);
+    assert.match(await legacy.text(), /Your agency’s name/);
     assert.equal(
       await page
         .getByRole("link", { name: "Email about white-label" })
