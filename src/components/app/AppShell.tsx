@@ -385,8 +385,9 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
         <Link
           href={isClosing ? "/app/settings" : "/app"}
           onClick={() => setMobileOpen(false)}
+          className="min-w-0 flex-1 pr-2"
         >
-          <OpsPilotLogo size="sm" />
+          <OpsPilotLogo size="sm" brandName={session.tenant.name} truncate />
         </Link>
         <button
           type="button"

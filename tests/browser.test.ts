@@ -37,6 +37,19 @@ async function main() {
       }
     });
     page.setDefaultTimeout(7000);
+    await page.goto(`${base}/`);
+    await page
+      .getByRole("link", { name: "Looking for a white-label agency workspace?" })
+      .click();
+    await page.getByRole("heading", { name: /Your agency’s name/ }).waitFor();
+    assert.equal(
+      await page
+        .getByRole("link", { name: "Email about white-label" })
+        .getAttribute("href"),
+      "mailto:OpsPilot.admin@gmail.com?subject=White-label%20workspace%20enquiry",
+    );
+    await page.getByRole("link", { name: "Explore the sample workspace" }).click();
+    await page.getByRole("heading", { name: "From a client brief to an invoice" }).waitFor();
     await page.goto(`${base}/demo`);
     await page.getByRole("button", { name: "2. Project delivery" }).click();
     await page.getByText("Mark sample task delivered").click();
@@ -134,6 +147,9 @@ async function main() {
     await page.goto(`${base}/app/projects`);
     await page.getByText(/Invoiced: .*100.*To collect: .*100/).waitFor();
     await page.goto(`${base}/app/sales`);
+    await page.getByTitle("Print / Download PDF").click();
+    await page.getByRole("img", { name: "Browser Studio", exact: true }).waitFor();
+    await page.getByRole("link", { name: "Back to Sales" }).click();
     await page
       .getByRole("button", { name: "Record payment", exact: true })
       .click();

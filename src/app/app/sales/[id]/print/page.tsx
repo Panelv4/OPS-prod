@@ -93,11 +93,10 @@ export default function PrintInvoicePage() {
 
       <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-10 text-slate-900 shadow-sm print:border-0 print:shadow-none">
         <div className="flex items-start justify-between border-b border-slate-200 pb-6">
-          <div>
-            <OpsPilotLogo size="md" />
-            <div className="mt-3 text-sm font-semibold">{tenant.name}</div>
+          <div className="min-w-0 flex-1 pr-4">
+            <OpsPilotLogo size="md" brandName={tenant.name} />
             {tenant.address && (
-              <div className="text-xs text-slate-500 max-w-xs">{tenant.address}</div>
+              <div className="mt-3 text-xs text-slate-500 max-w-xs">{tenant.address}</div>
             )}
             {tenant.taxId && (
               <div className="mt-1 text-xs font-medium text-slate-700">

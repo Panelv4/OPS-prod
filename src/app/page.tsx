@@ -113,6 +113,12 @@ export default function LandingPage() {
             >
               Pricing
             </a>
+            <Link
+              href="/white-label"
+              className="hover:text-slate-900 dark:hover:text-white"
+            >
+              White-label
+            </Link>
           </nav>
           <div className="flex items-center gap-2.5">
             <ThemeToggleButton />
@@ -446,6 +452,12 @@ export default function LandingPage() {
               className="hover:text-slate-900 dark:hover:text-white"
             >
               Explore sample workspace
+            </Link>
+            <Link
+              href="/white-label"
+              className="hover:text-slate-900 dark:hover:text-white"
+            >
+              White-label workspaces
             </Link>
           </div>
         </div>

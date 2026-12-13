@@ -72,10 +72,9 @@ export default function PayslipPage() {
 
       <div className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 text-slate-900 shadow-sm print:border-0 print:shadow-none">
         <div className="flex items-start justify-between border-b border-slate-200 pb-5">
-          <div>
-            <OpsPilotLogo size="sm" />
-            <div className="mt-2 text-sm font-semibold">{t.name}</div>
-            <div className="text-xs text-slate-500">{t.address}</div>
+          <div className="min-w-0 flex-1 pr-4">
+            <OpsPilotLogo size="sm" brandName={t.name} />
+            <div className="mt-2 text-xs text-slate-500">{t.address}</div>
           </div>
           <div className="text-right">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
