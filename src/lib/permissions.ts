@@ -75,6 +75,8 @@ export const ALL_PERMISSIONS = [
   "automation:view",
   "automation:write",
   "automation:approve",
+  "integrations:view",
+  "integrations:manage",
   "workspace:manage",
   "workspace:users",
   "workspace:billing",
@@ -117,6 +119,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<WorkspaceRole, Permission[]> = {
     "automation:view",
     "automation:write",
     "automation:approve",
+    "integrations:view",
     "workspace:audit",
   ],
   hr_manager: [

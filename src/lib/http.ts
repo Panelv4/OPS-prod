@@ -1,3 +1,34 @@
+export function requestOrigin(request: Request): string {
+  const fallback = new URL(request.url).origin;
+  const configured = process.env.APP_ORIGIN;
+  if (process.env.NODE_ENV === "development") {
+    const forwarded = request.headers
+      .get("x-forwarded-host")
+      ?.split(",")[0]
+      .trim();
+    const host = forwarded || request.headers.get("host");
+    if (
+      host &&
+      /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+e2b\.app(?::[0-9]{1,5})?$/i.test(
+        host,
+      )
+    )
+      return new URL(`https://${host}`).origin;
+    if (
+      !configured &&
+      host &&
+      /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::[0-9]{1,5})?$/i.test(host)
+    ) {
+      const proto = request.headers
+        .get("x-forwarded-proto")
+        ?.split(",")[0]
+        .trim();
+      return `${proto === "https" ? "https" : "http"}://${host}`;
+    }
+  }
+  return configured || fallback;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -44,10 +75,7 @@ export async function readJson(
   )
     throw new ApiError(415, "Expected application/json.");
   const origin = request.headers.get("origin");
-  if (
-    origin &&
-    origin !== (process.env.APP_ORIGIN || new URL(request.url).origin)
-  )
+  if (origin && origin !== requestOrigin(request))
     throw new ApiError(403, "Origin not allowed.");
   const bytes = await readBytes(request, limit);
   try {

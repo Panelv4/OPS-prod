@@ -74,6 +74,8 @@ const KNOWN_ROUTES = new Set([
   "/api/health/operations",
   "/api/hrms",
   "/api/inventory",
+  "/api/integrations",
+  "/api/integrations/worker",
   "/api/notifications",
   "/api/platform/[[...path]]",
   "/api/public/platform",
@@ -213,8 +215,16 @@ export function routeTemplate(url: string): string {
     pathname.length > 1 && pathname.endsWith("/")
       ? pathname.slice(0, -1)
       : pathname;
-  if (normalized === "/api/platform" || normalized.startsWith("/api/platform/")) return "/api/platform/[[...path]]";
-  return KNOWN_ROUTES.has(normalized) ? normalized : "/api/unmatched";
+  if (normalized === "/api/platform" || normalized.startsWith("/api/platform/"))
+    return "/api/platform/[[...path]]";
+  if (KNOWN_ROUTES.has(normalized)) return normalized;
+  if (normalized.startsWith("/api/integrations/webhooks/"))
+    return "/api/integrations/webhooks/[token]";
+  if (/^\/api\/integrations\/[^/]+\/(sync|events|csv)$/.test(normalized))
+    return normalized.replace(/\/[^/]+\/(sync|events|csv)$/, "/[id]/$1");
+  if (/^\/api\/integrations\/[^/]+$/.test(normalized))
+    return "/api/integrations/[id]";
+  return "/api/unmatched";
 }
 
 function requestId(request: Request) {

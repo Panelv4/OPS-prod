@@ -760,6 +760,7 @@ export const invoices = pgTable(
     docType: text("doc_type").notNull().default("invoice"), // quotation | sales_order | invoice
     invoiceNumber: text("invoice_number").notNull(),
     status: text("status").notNull().default("sent"), // draft | sent | approved | partial | paid | overdue | refunded | cancelled
+    fulfillmentStatus: text("fulfillment_status"), // external fulfillment; native documents remain null
     issueDate: text("issue_date").notNull(),
     dueDate: text("due_date").notNull(),
     subtotalCents: bigint("subtotal_cents", { mode: "number" })
@@ -803,6 +804,7 @@ export const invoices = pgTable(
     }),
 
     index("invoices_tenant_idx").on(t.tenantId),
+    check("invoices_fulfillment_chk", sql`${t.fulfillmentStatus} is null or ${t.fulfillmentStatus} in ('unfulfilled','partial','fulfilled','cancelled','returned','unknown')`),
     uniqueIndex("invoices_number_idx").on(t.tenantId, t.invoiceNumber),
     index("invoices_open_report_idx")
       .on(t.tenantId, t.dueDate, t.id)
@@ -1737,3 +1739,133 @@ export const workspacePurgeReceipts = pgTable("workspace_purge_receipts", {
     .notNull()
     .defaultNow(),
 });
+
+// ============================================================================
+// 15. COMMERCE INTEGRATION ENGINE (tenant-owned, durable, encrypted)
+// ============================================================================
+
+export type IntegrationProvider = "custom" | "shopify" | "woocommerce" | "csv";
+export type IntegrationMode = "webhook" | "api" | "csv";
+export type IntegrationStockMode = "orders" | "external" | "off";
+export interface IntegrationConfig {
+  stockMode: IntegrationStockMode;
+  updateExisting: boolean;
+  allowGuest: boolean;
+  pageSize: number;
+  resources: string[];
+  locationId?: string;
+}
+
+export const integrations = pgTable("integrations", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<IntegrationProvider>().notNull(),
+  name: text("name").notNull(),
+  mode: text("mode").$type<IntegrationMode>().notNull(),
+  status: text("status").notNull().default("active"),
+  webhookTokenHash: text("webhook_token_hash"),
+  webhookTokenCiphertext: text("webhook_token_ciphertext"),
+  webhookSecretCiphertext: text("webhook_secret_ciphertext"),
+  credentialsCiphertext: text("credentials_ciphertext"),
+  credentialExpiresAt: timestamp("credential_expires_at", { withTimezone: true }),
+  baseUrl: text("base_url"),
+  config: jsonb("config").$type<IntegrationConfig>().notNull(),
+  syncIntervalMinutes: integer("sync_interval_minutes").notNull().default(0),
+  nextSyncAt: timestamp("next_sync_at", { withTimezone: true }),
+  lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+  lastErrorCode: text("last_error_code"),
+  createdByUserId: integer("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  uniqueIndex("integrations_tenant_pair").on(t.tenantId, t.id),
+  uniqueIndex("integrations_webhook_hash_idx").on(t.webhookTokenHash),
+  index("integrations_tenant_idx").on(t.tenantId),
+  index("integrations_next_sync_idx").on(t.nextSyncAt).where(sql`${t.status} = 'active'`),
+  check("integrations_provider_chk", sql`${t.provider} in ('custom','shopify','woocommerce','csv')`),
+  check("integrations_mode_chk", sql`${t.mode} in ('webhook','api','csv')`),
+  check("integrations_status_chk", sql`${t.status} in ('active','disconnected')`),
+  check("integrations_interval_chk", sql`${t.syncIntervalMinutes} between 0 and 1440`),
+]).enableRLS();
+
+export const integrationRuns = pgTable("integration_runs", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  integrationId: integer("integration_id").notNull().references(() => integrations.id, { onDelete: "cascade" }),
+  source: text("source").notNull(),
+  status: text("status").notNull().default("queued"),
+  resourceIndex: integer("resource_index").notNull().default(0),
+  page: integer("page").notNull().default(1),
+  cursorCiphertext: text("cursor_ciphertext"),
+  attempts: integer("attempts").notNull().default(0),
+  runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
+  leaseToken: text("lease_token"),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  lastErrorCode: text("last_error_code"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  uniqueIndex("integration_runs_tenant_pair").on(t.tenantId,t.id),
+  foreignKey({ name: "integration_runs_integration_tenant_fk", columns: [t.tenantId,t.integrationId], foreignColumns: [integrations.tenantId,integrations.id] }),
+  index("integration_runs_tenant_idx").on(t.tenantId,t.integrationId,t.createdAt),
+  index("integration_runs_due_idx").on(t.status,t.runAfter),
+  check("integration_runs_source_chk", sql`${t.source} in ('manual','scheduled','csv')`),
+  check("integration_runs_status_chk", sql`${t.status} in ('queued','running','completed','failed','cancelled')`),
+  check("integration_runs_attempts_chk", sql`${t.attempts} >= 0 and ${t.page} >= 1 and ${t.resourceIndex} >= 0`),
+]).enableRLS();
+
+export const integrationEvents = pgTable("integration_events", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  integrationId: integer("integration_id").notNull().references(() => integrations.id, { onDelete: "cascade" }),
+  runId: integer("run_id").references(() => integrationRuns.id, { onDelete: "set null" }),
+  eventKey: text("event_key").notNull(),
+  eventType: text("event_type").notNull(),
+  source: text("source").notNull(),
+  rowNumber: integer("row_number"),
+  payloadCiphertext: text("payload_ciphertext"),
+  payloadHash: text("payload_hash").notNull(),
+  status: text("status").notNull().default("queued"),
+  attempts: integer("attempts").notNull().default(0),
+  maxAttempts: integer("max_attempts").notNull().default(6),
+  runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
+  leaseToken: text("lease_token"),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  lastErrorCode: text("last_error_code"),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  foreignKey({ name: "integration_events_integration_tenant_fk", columns: [t.tenantId,t.integrationId], foreignColumns: [integrations.tenantId,integrations.id] }),
+  foreignKey({ name: "integration_events_run_tenant_fk", columns: [t.tenantId,t.runId], foreignColumns: [integrationRuns.tenantId,integrationRuns.id] }),
+  uniqueIndex("integration_events_key_idx").on(t.integrationId,t.eventKey),
+  index("integration_events_tenant_idx").on(t.tenantId,t.integrationId,t.createdAt),
+  index("integration_events_due_idx").on(t.status,t.runAfter),
+  index("integration_events_run_idx").on(t.tenantId,t.runId),
+  check("integration_events_source_chk", sql`${t.source} in ('webhook','api','csv')`),
+  check("integration_events_status_chk", sql`${t.status} in ('queued','processing','processed','skipped','failed')`),
+  check("integration_events_attempts_chk", sql`${t.attempts} >= 0 and ${t.maxAttempts} between 1 and 20`),
+]).enableRLS();
+
+export const integrationObjects = pgTable("integration_objects", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  integrationId: integer("integration_id").notNull().references(() => integrations.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  externalId: text("external_id").notNull(),
+  localId: integer("local_id").notNull(),
+  version: text("version"),
+  fingerprint: text("fingerprint"),
+  metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  foreignKey({ name: "integration_objects_integration_tenant_fk", columns: [t.tenantId,t.integrationId], foreignColumns: [integrations.tenantId,integrations.id] }),
+  uniqueIndex("integration_objects_external_idx").on(t.integrationId,t.kind,t.externalId),
+  index("integration_objects_tenant_idx").on(t.tenantId,t.integrationId,t.kind),
+  check("integration_objects_kind_chk", sql`${t.kind} in ('customer','product','order','payment','refund','stock')`),
+]).enableRLS();

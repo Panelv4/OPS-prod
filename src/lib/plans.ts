@@ -104,6 +104,6 @@ export function moduleForPath(path: string): PlatformModule | undefined {
   const match = path.match(/^\/api\/([^/]+)/);
   if (!match) return;
   const key = match[1];
-  if (key === "workspace" || key === "auth" || key === "billing" || key === "notifications" || key === "search" || key === "health" || key === "platform" || key === "public") return;
+  if (key === "workspace" || key === "auth" || key === "billing" || key === "notifications" || key === "search" || key === "health" || key === "platform" || key === "public" || key === "integrations") return;
   return (PLATFORM_MODULES as readonly string[]).includes(key) ? key as PlatformModule : undefined;
 }
