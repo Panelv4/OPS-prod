@@ -37,6 +37,13 @@ GRANT UPDATE ON
 TO opspilot_runtime;
 GRANT DELETE ON customers, documents, leads, mail_jobs, notification_reads, rate_windows, sessions, tasks, workflows TO opspilot_runtime;
 GRANT SELECT, INSERT, UPDATE ON worker_heartbeats TO opspilot_runtime;
+-- Global platform identities/settings are control-plane tables, never exposed by customer APIs.
+GRANT SELECT, INSERT, UPDATE ON platform_admins, platform_sessions, platform_settings, platform_plans TO opspilot_runtime;
+GRANT DELETE ON platform_sessions TO opspilot_runtime;
+-- Audit is append-only even if a runtime credential is compromised.
+GRANT SELECT, INSERT ON platform_audit_logs TO opspilot_runtime;
+-- Anonymized accounting totals are append/update only; no tenant/user identifier is stored.
+GRANT SELECT, INSERT, UPDATE ON platform_revenue TO opspilot_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_operational_queue_snapshot() TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_prune_worker_heartbeats() TO opspilot_runtime;
@@ -46,5 +53,9 @@ GRANT EXECUTE ON FUNCTION opspilot_cleanup_expired_idempotency() TO opspilot_run
 GRANT EXECUTE ON FUNCTION opspilot_revoke_invitations_for_email(text) TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_mail_delivery_allowed(text, text, integer, integer) TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_scrub_own_notifications(integer, integer) TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_account_status(boolean,text,text,timestamp,timestamp,timestamp) TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_platform_authorized(text) TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_platform_data(text,text,integer,integer,integer,timestamptz,timestamptz,text,text,text) TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_platform_delete_account(text,integer,text,text) TO opspilot_runtime;
 REVOKE ALL ON FUNCTION opspilot_purge_closed_workspace(integer, text, text, text) FROM opspilot_runtime;
 COMMIT;

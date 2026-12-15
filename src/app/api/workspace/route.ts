@@ -42,6 +42,7 @@ import {
   requestWorkspaceClosure,
 } from "@/lib/privacy-lifecycle";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { getPlatformCatalog, getPlatformSettings, registrationAssignment } from "@/lib/platform-settings";
 
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
@@ -306,6 +307,7 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
             eq(workspaceMembers.tenantId, body.targetTenantId),
             eq(workspaceMembers.userId, ctx.user.id),
             eq(workspaceMembers.status, "active"),
+            eq(tenants.platformSuspended, false),
           ),
         )
         .limit(1);
@@ -348,6 +350,10 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
         .replace(/[^a-z0-9]+/g, "-")
         .slice(0, 32)}-${generateSecureToken(3)}`;
       return await db.transaction(async (tx) => {
+        const platformSettings = await getPlatformSettings(tx);
+        if (!platformSettings.registrationEnabled) throw new ApiError(403, "New workspaces are currently disabled.");
+        const catalog = await getPlatformCatalog(tx);
+        const assignment = registrationAssignment(catalog, platformSettings);
         const [newTenant] = await tx
           .insert(tenants)
           .values({
@@ -358,7 +364,8 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
             jurisdiction: body.jurisdiction || "IN",
             defaultTaxBps: 0,
             taxLabel: "Tax",
-            plan: "community",
+            ...assignment,
+            primaryOwnerUserId: ctx.user.id,
             dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS,
             rolePermissions: DEFAULT_ROLE_PERMISSIONS,
           })

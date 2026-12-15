@@ -10,6 +10,9 @@ import type { PlanDefinition } from "@/lib/permissions";
 interface BillingPayload {
   currentPlan: string;
   billingStatus: string;
+  subscriptionStatus: string;
+  manualOverride: boolean;
+  paidThrough: string | null;
   mode: "test" | "off";
   hasCustomer: boolean;
   plans: PlanDefinition[];
@@ -95,6 +98,7 @@ export default function BillingPage() {
         }
       />
 
+      {data.manualOverride && <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 text-sm text-violet-800 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-200">Your subscription is managed by a platform administrator ({data.subscriptionStatus.replace(/_/g, " ")}).{data.paidThrough ? ` Current access ends ${new Date(data.paidThrough).toLocaleDateString()}.` : ""} Contact platform support to change it.</div>}
       {/* Tenant Usage Telemetry */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
@@ -157,7 +161,7 @@ export default function BillingPage() {
               {data.mode === "test" && p.id !== "community" && (
                 <button
                   type="button"
-                  disabled={isCurrent}
+                  disabled={isCurrent || data.manualOverride}
                   onClick={() => openHosted(p.id)}
                   className={`mt-5 h-9 rounded-lg text-xs font-semibold ${
                     isCurrent

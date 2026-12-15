@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import "@fontsource-variable/plus-jakarta-sans";
 import "@fontsource-variable/jetbrains-mono";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
+import { PublicPlatformProvider } from "@/components/providers/PublicPlatformProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -15,7 +16,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <body>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider><PublicPlatformProvider>{children}</PublicPlatformProvider></ThemeProvider>
       </body>
     </html>
   );

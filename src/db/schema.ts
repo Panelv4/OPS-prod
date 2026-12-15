@@ -88,6 +88,19 @@ export type WorkspaceRole =
   | "employee";
 
 export type PlanTier = "community" | "starter" | "pro" | "business" | "custom";
+export type SubscriptionStatus = "free" | "trial" | "active" | "past_due" | "expired" | "cancelled" | "suspended" | "complimentary";
+export type PlatformRole = "owner" | "administrator";
+export interface PlanEntitlements {
+  planId?: PlanTier;
+  usdCents?: number;
+  durationDays?: number;
+  maxUsers: number;
+  maxWorkflows: number;
+  aiTokenLimit: number;
+  storageLimit: number;
+  features: string[];
+  enabledModules: string[];
+}
 
 export const users = pgTable(
   "users",
@@ -170,7 +183,24 @@ export const tenants = pgTable(
     lastSweepDate: text("last_sweep_date"),
     aiUsageMonth: text("ai_usage_month"),
     stripeCustomerId: text("stripe_customer_id").unique(),
+    stripeSubscriptionId: text("stripe_subscription_id"),
     paidThrough: timestamp("paid_through"),
+    primaryOwnerUserId: integer("primary_owner_user_id").references(() => users.id, { onDelete: "set null" }),
+    subscriptionStatus: text("subscription_status").$type<SubscriptionStatus>().notNull().default("free"),
+    subscriptionSource: text("subscription_source").notNull().default("legacy"),
+    manualOverride: boolean("manual_override").notNull().default(false),
+    subscriptionStartedAt: timestamp("subscription_started_at"),
+    trialEndsAt: timestamp("trial_ends_at"),
+    subscriptionDurationDays: integer("subscription_duration_days"),
+    renewalMode: text("renewal_mode").notNull().default("none"),
+    priceOverrideCents: integer("price_override_cents"),
+    providerPlan: text("provider_plan").$type<PlanTier>(),
+    providerStatus: text("provider_status"),
+    providerPaidThrough: timestamp("provider_paid_through"),
+    planEntitlements: jsonb("plan_entitlements").$type<PlanEntitlements>(),
+    platformSuspended: boolean("platform_suspended").notNull().default(false),
+    suspendedAt: timestamp("suspended_at"),
+    suspensionReason: text("suspension_reason"),
     aiTokensUsed: integer("ai_tokens_used").notNull().default(0),
     aiTokenLimit: integer("ai_token_limit").notNull().default(50000),
     storageBytesUsed: bigint("storage_bytes_used", { mode: "number" })
@@ -198,6 +228,13 @@ export const tenants = pgTable(
   },
   (t) => [
     uniqueIndex("tenants_slug_idx").on(t.slug),
+    index("tenants_primary_owner_idx").on(t.primaryOwnerUserId),
+    index("tenants_subscription_status_idx").on(t.subscriptionStatus),
+    index("tenants_created_at_idx").on(t.createdAt),
+    check("tenants_platform_subscription_chk", sql`${t.subscriptionStatus} in ('free','trial','active','past_due','expired','cancelled','suspended','complimentary') and ${t.subscriptionSource} in ('legacy','provider','manual') and ${t.renewalMode} in ('none','auto','manual')`),
+    check("tenants_platform_price_chk", sql`${t.priceOverrideCents} is null or ${t.priceOverrideCents} >= 0`),
+    check("tenants_platform_duration_chk", sql`${t.subscriptionDurationDays} is null or ${t.subscriptionDurationDays} between 1 and 3650`),
+    check("tenants_platform_suspension_chk", sql`(${t.platformSuspended} = false and ${t.suspendedAt} is null) or (${t.platformSuspended} = true and ${t.suspendedAt} is not null)`),
     index("tenants_closing_purge_idx")
       .on(t.lifecycleStatus, t.purgeAfter)
       .where(sql`${t.lifecycleStatus} = 'closing'`),
@@ -207,6 +244,81 @@ export const tenants = pgTable(
     ),
   ],
 );
+
+export const platformAdmins = pgTable("platform_admins", {
+  id: serial("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  fullName: text("full_name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  role: text("role").$type<PlatformRole>().notNull().default("administrator"),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+}, (t) => [check("platform_admin_role_chk", sql`${t.role} in ('owner','administrator')`)]);
+
+export const platformSessions = pgTable("platform_sessions", {
+  id: serial("id").primaryKey(),
+  adminId: integer("admin_id").notNull().references(() => platformAdmins.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  csrfToken: text("csrf_token").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+}, (t) => [index("platform_sessions_admin_idx").on(t.adminId), index("platform_sessions_expiry_idx").on(t.expiresAt)]);
+
+export const platformAuditLogs = pgTable("platform_audit_logs", {
+  id: serial("id").primaryKey(),
+  adminId: integer("admin_id").references(() => platformAdmins.id, { onDelete: "set null" }),
+  adminEmail: text("admin_email").notNull(),
+  adminName: text("admin_name").notNull(),
+  tenantId: integer("tenant_id"), // deliberately no FK: immutable attribution survives permanent deletion
+  tenantName: text("tenant_name"),
+  action: text("action").notNull(),
+  before: jsonb("before").$type<Record<string, unknown> | null>(),
+  after: jsonb("after").$type<Record<string, unknown> | null>(),
+  reason: text("reason"),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("platform_audit_tenant_idx").on(t.tenantId, t.createdAt), index("platform_audit_admin_idx").on(t.adminId, t.createdAt), index("platform_audit_created_idx").on(t.createdAt)]);
+
+export const platformSettings = pgTable("platform_settings", {
+  id: integer("id").primaryKey().default(1),
+  registrationEnabled: boolean("registration_enabled").notNull().default(true),
+  maintenanceMode: boolean("maintenance_mode").notNull().default(false),
+  announcementEnabled: boolean("announcement_enabled").notNull().default(false),
+  announcement: text("announcement").notNull().default(""),
+  trialDays: integer("trial_days").notNull().default(14),
+  defaultPlan: text("default_plan").$type<PlanTier>().notNull().default("community"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedByAdminId: integer("updated_by_admin_id").references(() => platformAdmins.id, { onDelete: "set null" }),
+}, (t) => [check("platform_settings_singleton_chk", sql`${t.id} = 1 and ${t.trialDays} between 0 and 365`)]);
+
+// Anonymized financial totals survive account erasure; no tenant/user FK or name is retained.
+export const platformRevenue = pgTable("platform_revenue", {
+  invoiceKeyHash: text("invoice_key_hash").primaryKey(),
+  occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+  amountCents: integer("amount_cents").notNull(),
+  refundedCents: integer("refunded_cents").notNull().default(0),
+  currency: text("currency").notNull(),
+  plan: text("plan").$type<PlanTier>().notNull(),
+}, (t) => [index("platform_revenue_date_idx").on(t.occurredAt), check("platform_revenue_amount_chk", sql`${t.amountCents} >= 0 and ${t.refundedCents} between 0 and ${t.amountCents}`)]);
+
+export const platformPlans = pgTable("platform_plans", {
+  id: text("id").$type<PlanTier>().primaryKey(),
+  name: text("name").notNull(),
+  usdCents: integer("usd_cents").notNull(),
+  durationDays: integer("duration_days").notNull().default(30),
+  maxUsers: integer("max_users").notNull(),
+  maxWorkflows: integer("max_workflows").notNull(),
+  aiTokenLimit: integer("ai_token_limit").notNull(),
+  storageLimit: bigint("storage_limit", { mode: "number" }).notNull(),
+  features: jsonb("features").$type<string[]>().notNull().default([]),
+  enabledModules: jsonb("enabled_modules").$type<string[]>().notNull().default([]),
+  active: boolean("active").notNull().default(true),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [check("platform_plan_values_chk", sql`${t.id} in ('community','starter','pro','business','custom') and ${t.usdCents} >= 0 and ${t.durationDays} between 1 and 3650 and ${t.maxUsers} between 1 and 100000 and ${t.maxWorkflows} between 0 and 100000 and ${t.aiTokenLimit} between 0 and 1000000000 and ${t.storageLimit} between 0 and 1099511627776`)]);
 
 export const workspaceMembers = pgTable(
   "workspace_members",

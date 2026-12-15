@@ -4,6 +4,7 @@ import {
   invoices,
   products,
   tasks,
+  tenants,
   workflowExecutions,
   workflows,
   type WorkflowAction,
@@ -270,6 +271,8 @@ export async function advanceWorkflow(
   tenantId = currentTenantScope().tenantId,
 ) {
   if (!tenantId) throw new Error("Workflow execution requires a tenant scope.");
+  const [tenant] = await db.select({ suspended: tenants.platformSuspended, lifecycle: tenants.lifecycleStatus }).from(tenants).where(eq(tenants.id, tenantId));
+  if (!tenant || tenant.suspended || tenant.lifecycle !== "active") return false;
   return withTenantScope({ tenantId }, () =>
     db.transaction(async (tx) => {
       const [job] = await tx

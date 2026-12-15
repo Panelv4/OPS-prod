@@ -4,13 +4,16 @@ import { db, type Database } from "@/db";
 import {
   billingEvents,
   gatewayEvents,
+  platformRevenue,
   subscriptionInvoices,
   tenants,
   users,
   workspaceMembers,
 } from "@/db/schema";
 import { ApiError } from "./http";
-import { DEFAULT_PLANS, type PlanDefinition } from "./plans";
+import { ALL_DEFAULT_PLANS, DEFAULT_PLANS, planSnapshot, type PlanDefinition } from "./plans";
+import { getPlatformCatalog } from "./platform-settings";
+import { sha256 } from "./security";
 import { enqueueMail } from "./mail";
 import { withTenantScope } from "@/db/tenant-context";
 
@@ -40,9 +43,11 @@ export function paidPlan(
   const line = invoice.lines.data[0];
   const price = line?.price;
   const charge = invoice.charge;
-  const plan = DEFAULT_PLANS.find(
+  const configured = DEFAULT_PLANS.find(
     (p) => p.usdCents > 0 && priceId(p.id) && priceId(p.id) === price?.id,
   );
+  const dynamic = price?.metadata?.opspilot_managed === "1" ? ALL_DEFAULT_PLANS.find((p) => p.id === price.metadata?.opspilot_plan) : undefined;
+  const plan = configured ?? (dynamic && price?.unit_amount && price.unit_amount > 0 ? { ...dynamic, usdCents: price.unit_amount } : undefined);
   if (
     !plan ||
     !price ||
@@ -91,6 +96,7 @@ export async function hostedBilling(
       .from(tenants)
       .where(eq(tenants.id, tenantId))
       .for("update");
+    if (action === "checkout" && tenant.manualOverride) throw new ApiError(409, "An administrator controls this subscription. Ask platform support to release the override before checkout.");
     let customer = tenant.stripeCustomerId;
     if (!customer) {
       if (action === "portal")
@@ -118,23 +124,20 @@ export async function hostedBilling(
         })
       ).url;
     }
-    const plan = DEFAULT_PLANS.find((p) => p.id === planId && p.usdCents > 0);
-    const price = plan && priceId(plan.id);
-    if (!price || !plan)
-      throw new ApiError(400, "Unknown or unavailable subscription price.");
-    const catalogPrice = await stripe.prices.retrieve(price);
-    if (
-      catalogPrice.livemode ||
-      !catalogPrice.active ||
-      catalogPrice.currency !== "usd" ||
-      catalogPrice.unit_amount !== plan.usdCents ||
-      catalogPrice.recurring?.interval !== "month" ||
-      catalogPrice.recurring.interval_count !== 1
-    )
-      throw new ApiError(
-        409,
-        "Provider price does not match the workspace catalog.",
-      );
+    const catalog = await getPlatformCatalog(tx);
+    const plan = catalog.find((p) => p.id === planId && p.active && p.usdCents > 0);
+    if (!plan) throw new ApiError(400, "Unknown or unavailable subscription price.");
+    const configuredPrice = priceId(plan.id);
+    const baseline = DEFAULT_PLANS.find((p) => p.id === plan.id);
+    const useConfigured = Boolean(configuredPrice && baseline?.usdCents === plan.usdCents);
+    let checkoutPrice = configuredPrice;
+    if (useConfigured) {
+      const catalogPrice = await stripe.prices.retrieve(configuredPrice!);
+      if (catalogPrice.livemode || !catalogPrice.active || catalogPrice.currency !== "usd" || catalogPrice.unit_amount !== plan.usdCents || catalogPrice.recurring?.interval !== "month" || catalogPrice.recurring.interval_count !== 1)
+        throw new ApiError(409, "Provider price does not match the workspace catalog.");
+    } else {
+      checkoutPrice = (await stripe.prices.create({ currency: "usd", unit_amount: plan.usdCents, recurring: { interval: "month", interval_count: 1 }, product_data: { name: `OpsPilot ${plan.name}`, metadata: { opspilot_plan: plan.id } }, metadata: { opspilot_plan: plan.id, opspilot_managed: "1" } }, { idempotencyKey: `opspilot:price:${plan.id}:${plan.usdCents}:month` })).id;
+    }
     const subs = await stripe.subscriptions.list({
       customer,
       status: "all",
@@ -166,9 +169,10 @@ export async function hostedBilling(
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       customer,
-      line_items: [{ price, quantity: 1 }],
+      line_items: [{ price: checkoutPrice!, quantity: 1 }],
       payment_method_types: ["card"],
       metadata: { plan: plan.id },
+      subscription_data: { metadata: { plan: plan.id, workspace: String(tenantId) } },
       success_url: returnUrl,
       cancel_url: returnUrl,
     });
@@ -185,6 +189,7 @@ export async function recordPaidInvoice(
   plan: PlanDefinition,
 ) {
   const charge = invoice.charge as Stripe.Charge;
+  const refunded = Math.min(invoice.amount_paid, Math.max(0, charge.amount_refunded || 0));
   const end = new Date(invoice.lines.data[0].period.end * 1000);
   await tx
     .insert(subscriptionInvoices)
@@ -194,16 +199,24 @@ export async function recordPaidInvoice(
       chargeId: charge.id,
       subscriptionId: invoice.subscription as string,
       amountCents: invoice.amount_paid,
-      refundedCents: charge.amount_refunded,
+      refundedCents: refunded,
       currency: invoice.currency,
       plan: plan.id,
       periodEnd: end,
     })
     .onConflictDoUpdate({
       target: subscriptionInvoices.invoiceId,
-      set: { refundedCents: charge.amount_refunded },
+      set: { refundedCents: sql`greatest(${subscriptionInvoices.refundedCents}, ${refunded})` },
     });
+  await tx.insert(platformRevenue).values({ invoiceKeyHash: sha256(invoice.id), occurredAt: invoice.created ? new Date(invoice.created * 1000) : new Date(), amountCents: invoice.amount_paid, refundedCents: refunded, currency: invoice.currency, plan: plan.id }).onConflictDoUpdate({ target: platformRevenue.invoiceKeyHash, set: { refundedCents: sql`greatest(${platformRevenue.refundedCents}, ${refunded})` } });
   return end;
+}
+
+export async function cancelProviderSubscription(subscriptionId: string) {
+  const stripe = stripeTest();
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  if (subscription.livemode) throw new ApiError(409, "Live provider subscriptions are not supported.");
+  if (!["canceled", "incomplete_expired"].includes(subscription.status)) await stripe.subscriptions.cancel(subscriptionId);
 }
 
 /** Signature checked by caller. Re-fetch authoritative state under the workspace lock. Event arrival order is not a clock. */
@@ -223,6 +236,7 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
   const object = event.data.object as {
     customer?: string;
     charge?: string;
+    invoice?: string | { id?: string } | null;
     id: string;
     amount_refunded?: number;
   };
@@ -238,7 +252,14 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
       .from(tenants)
       .where(eq(tenants.stripeCustomerId, customerId))
       .for("update");
-    if (!tenant) return;
+    if (!tenant) {
+      const invoiceId = typeof object.invoice === "string" ? object.invoice : object.invoice?.id;
+      if (event.type === "charge.refunded" && invoiceId) {
+        const inserted = await tx.insert(gatewayEvents).values({ eventId: event.id, kind: event.type }).onConflictDoNothing().returning();
+        if (inserted.length) await tx.update(platformRevenue).set({ refundedCents: sql`least(${platformRevenue.amountCents}, greatest(${platformRevenue.refundedCents}, ${object.amount_refunded || 0}))` }).where(eq(platformRevenue.invoiceKeyHash, sha256(invoiceId)));
+      }
+      return;
+    }
     // Customer mapping is resolved server-side from the signed provider object.
     return await withTenantScope({ tenantId: tenant.id }, async () => {
       const inserted = await tx
@@ -248,17 +269,8 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
         .returning();
       if (!inserted.length) return;
       if (event.type === "charge.refunded") {
-        await tx
-          .update(subscriptionInvoices)
-          .set({
-            refundedCents: sql`greatest(${subscriptionInvoices.refundedCents}, ${object.amount_refunded || 0})`,
-          })
-          .where(
-            and(
-              eq(subscriptionInvoices.tenantId, tenant.id),
-              eq(subscriptionInvoices.chargeId, object.id),
-            ),
-          );
+        const refunded = await tx.update(subscriptionInvoices).set({ refundedCents: sql`least(${subscriptionInvoices.amountCents}, greatest(${subscriptionInvoices.refundedCents}, ${object.amount_refunded || 0}))` }).where(and(eq(subscriptionInvoices.tenantId, tenant.id), eq(subscriptionInvoices.chargeId, object.id))).returning({ invoiceId: subscriptionInvoices.invoiceId });
+        for (const invoice of refunded) await tx.update(platformRevenue).set({ refundedCents: sql`least(${platformRevenue.amountCents}, greatest(${platformRevenue.refundedCents}, ${object.amount_refunded || 0}))` }).where(eq(platformRevenue.invoiceKeyHash, sha256(invoice.invoiceId)));
       }
       // Persist historical invoices even when the paid event was delivered after the next renewal.
       if (event.type === "invoice.paid") {
@@ -280,36 +292,40 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
       let plan = DEFAULT_PLANS[0];
       let paidThrough: Date | null = null;
       let status = current.length ? "payment_pending" : "canceled";
+      let providerStatus = current.length ? "payment_pending" : "canceled";
+      let subscriptionId = tenant.stripeSubscriptionId;
+      let trialEndsAt: Date | null = null;
+      let startedAt: Date | null = tenant.subscriptionStartedAt;
       if (current.length === 1 && !list.has_more) {
         const sub = current[0];
+        subscriptionId = sub.id;
+        providerStatus = sub.status;
         const inv = sub.latest_invoice;
-        if (
-          !sub.livemode &&
-          sub.status === "active" &&
-          inv &&
-          typeof inv !== "string"
-        ) {
+        const price = sub.items?.data?.[0]?.price;
+        const pricePlan = ALL_DEFAULT_PLANS.find((p) => priceId(p.id) === price?.id || (price?.metadata?.opspilot_managed === "1" && price.metadata.opspilot_plan === p.id));
+        if (pricePlan) plan = pricePlan;
+        if (sub.start_date) startedAt = new Date(sub.start_date * 1000);
+        if (!sub.livemode && sub.status === "active" && inv && typeof inv !== "string") {
           const paid = paidPlan(inv, customerId, sub.id);
           if (paid) {
             const end = await recordPaidInvoice(tx, tenant.id, inv, paid);
-            if (end > new Date()) {
-              plan = paid;
-              paidThrough = end;
-              status = sub.cancel_at_period_end ? "canceling" : "active";
-            }
+            if (end > new Date()) { plan = paid; paidThrough = end; status = sub.cancel_at_period_end ? "canceling" : "active"; }
           }
         } else if (sub.status === "past_due") status = "past_due";
+        else if (sub.status === "trialing" && sub.trial_end && !sub.livemode) {
+          trialEndsAt = new Date(sub.trial_end * 1000);
+          paidThrough = trialEndsAt;
+          status = "trialing";
+        }
       }
-      await tx
-        .update(tenants)
-        .set({
-          plan: plan.id,
-          paidThrough,
-          aiTokenLimit: plan.aiTokenLimit,
-          billingStatus: status,
-        })
-        .where(eq(tenants.id, tenant.id));
-      if (tenant.plan !== plan.id || tenant.billingStatus !== status) {
+      const providerPlan = plan.id === "community" && tenant.providerPlan ? tenant.providerPlan : plan.id;
+      const patch: Partial<typeof tenants.$inferInsert> = { providerPlan, providerStatus, providerPaidThrough: paidThrough, stripeSubscriptionId: subscriptionId };
+      if (!tenant.manualOverride) {
+        const effectiveStatus = status === "active" || status === "canceling" ? "active" : status === "past_due" ? "past_due" : status === "trialing" ? "trial" : status === "canceled" ? "cancelled" : tenant.plan !== "community" ? "expired" : "free";
+        Object.assign(patch, { plan: plan.id, paidThrough, trialEndsAt, aiTokenLimit: plan.aiTokenLimit, billingStatus: status, subscriptionStatus: effectiveStatus, subscriptionSource: "provider", subscriptionStartedAt: startedAt, renewalMode: status === "active" ? "auto" : "none", planEntitlements: planSnapshot(plan) });
+      }
+      await tx.update(tenants).set(patch).where(eq(tenants.id, tenant.id));
+      if (tenant.plan !== plan.id || tenant.billingStatus !== status || tenant.providerStatus !== providerStatus) {
         await tx.insert(billingEvents).values({
           tenantId: tenant.id,
           previousPlan: tenant.plan,

@@ -27,6 +27,7 @@ import {
   verifyPassword,
 } from "@/lib/security";
 import { recordAuditLog } from "@/lib/audit";
+import { effectivePlan } from "@/lib/plans";
 
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
@@ -50,6 +51,7 @@ export const GET = withRequestScope(async function GET(request: Request) {
         and(
           eq(workspaceMembers.userId, ctx.user.id),
           eq(workspaceMembers.status, "active"),
+          eq(tenants.platformSuspended, false),
         ),
       );
 
@@ -84,6 +86,8 @@ export const GET = withRequestScope(async function GET(request: Request) {
         purgeAfter: ctx.tenant.purgeAfter,
         plan: ctx.tenant.plan,
         billingStatus: ctx.tenant.billingStatus,
+        subscriptionStatus: ctx.tenant.subscriptionStatus,
+        enabledModules: effectivePlan(ctx.tenant).enabledModules,
         aiProvider: ctx.tenant.aiProvider,
         aiModel: ctx.tenant.aiModel,
         hasAiApiKey: Boolean(ctx.tenant.aiApiKeyEncrypted),

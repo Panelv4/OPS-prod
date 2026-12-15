@@ -11,7 +11,8 @@ import {
   workspaceMembers,
 } from "@/db/schema";
 import { handleApiError, requireAuth } from "@/lib/auth";
-import { DEFAULT_PLANS, effectivePlan } from "@/lib/plans";
+import { effectivePlan, effectiveSubscriptionStatus } from "@/lib/plans";
+import { getPlatformCatalog } from "@/lib/platform-settings";
 import { hostedBilling } from "@/lib/billing";
 import { readJson } from "@/lib/http";
 export const GET = withRequestScope(async function GET(request: Request) {
@@ -54,7 +55,10 @@ export const GET = withRequestScope(async function GET(request: Request) {
     return NextResponse.json({
       currentPlan: plan.id,
       billingStatus: ctx.tenant.billingStatus,
-      plans: DEFAULT_PLANS,
+      subscriptionStatus: effectiveSubscriptionStatus(ctx.tenant),
+      manualOverride: ctx.tenant.manualOverride,
+      paidThrough: ctx.tenant.paidThrough,
+      plans: (await getPlatformCatalog()).filter((p) => p.active),
       mode: process.env.BILLING_MODE === "stripe_test" ? "test" : "off",
       hasCustomer: Boolean(ctx.tenant.stripeCustomerId),
       usage: {
@@ -79,7 +83,7 @@ const actionSchema = z.discriminatedUnion("action", [
   z
     .object({
       action: z.literal("checkout"),
-      plan: z.enum(["starter", "pro", "business"]),
+      plan: z.enum(["starter", "pro", "business", "custom"]),
     })
     .strict(),
   z.object({ action: z.literal("portal") }).strict(),

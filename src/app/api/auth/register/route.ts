@@ -28,6 +28,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { checkCapacity } from "@/lib/entitlements";
 import { withTenantScope } from "@/db/tenant-context";
 import { claimWorkspaceInvitation } from "@/lib/invitations";
+import { getPlatformCatalog, getPlatformSettings, registrationAssignment } from "@/lib/platform-settings";
 
 const registerSchema = z.object({
   fullName: z.string().min(2).max(100),
@@ -63,6 +64,9 @@ export const POST = withRequestScope(async function POST(request: Request) {
       );
     }
 
+    const platformSettings = await getPlatformSettings();
+    if (platformSettings.maintenanceMode) throw new ApiError(503, "Registration is temporarily unavailable during platform maintenance.");
+    if (!platformSettings.registrationEnabled) throw new ApiError(403, "New registrations are currently disabled.");
     const body = registerSchema.parse(await readJson(request));
     const email = body.email.trim().toLowerCase();
     if (isReservedDemoEmail(email))
@@ -108,6 +112,8 @@ export const POST = withRequestScope(async function POST(request: Request) {
           body.workspaceName || `${user.fullName}'s Workspace`,
         );
         const jurisdiction = body.jurisdiction || "IN";
+        const catalog = await getPlatformCatalog(tx);
+        const assignment = registrationAssignment(catalog, platformSettings);
         [workspace] = await tx
           .insert(tenants)
           .values({
@@ -122,7 +128,8 @@ export const POST = withRequestScope(async function POST(request: Request) {
                 ? "VAT"
                 : "Tax",
             defaultTaxBps: 0,
-            plan: "community",
+            ...assignment,
+            primaryOwnerUserId: user.id,
             dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS,
             rolePermissions: DEFAULT_ROLE_PERMISSIONS,
           })

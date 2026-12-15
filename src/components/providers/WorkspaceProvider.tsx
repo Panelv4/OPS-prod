@@ -43,6 +43,8 @@ export interface SessionTenant {
   purgeAfter: string | null;
   plan: string;
   billingStatus: string;
+  subscriptionStatus?: string;
+  enabledModules?: string[];
   aiProvider: string;
   aiModel: string;
   hasAiApiKey: boolean;

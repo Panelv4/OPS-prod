@@ -7,9 +7,11 @@ import { ArrowRight } from "lucide-react";
 import { OpsPilotLogo } from "@/components/brand/OpsPilotLogo";
 import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
 import { saveClientSession } from "@/lib/client-session";
+import { usePublicPlatform } from "@/components/providers/PublicPlatformProvider";
 
 export default function RegisterPage() {
   const router = useRouter();
+  const { registrationEnabled, maintenanceMode } = usePublicPlatform();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -99,6 +101,7 @@ export default function RegisterPage() {
             </button>
           </div>
 
+          {(!registrationEnabled || maintenanceMode) && <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">{maintenanceMode ? "Registration is temporarily unavailable during maintenance." : "New registrations are currently disabled."}</p>}
           {error && (
             <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
               {error}
@@ -244,7 +247,7 @@ export default function RegisterPage() {
 
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || !registrationEnabled || maintenanceMode}
               className="op-btn-primary mt-2 h-10 w-full"
             >
               {busy

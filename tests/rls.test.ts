@@ -121,10 +121,13 @@ test("Schema catalog requires RLS on every tenant-owned table", async () => {
   // Exact reviewed control-plane exceptions, never an open-ended exclusion:
   // mail_jobs is the encrypted cross-tenant worker queue (with post-claim
   // lifecycle/membership rechecks); purge receipts outlive the erased tenant
-  // and receive no runtime table grant. Any new non-RLS tenant reference fails.
+  // and receive no runtime table grant. Platform audit deliberately has no tenant FK
+  // so immutable administrator attribution survives permanent account deletion.
+  // Any new non-RLS tenant reference fails.
   const reviewedControlPlane = new Set([
     "mail_jobs",
     "workspace_purge_receipts",
+    "platform_audit_logs",
   ]);
   assert.deepEqual(
     result.rows

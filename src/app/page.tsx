@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { OpsPilotLogo } from "@/components/brand/OpsPilotLogo";
 import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
-import { DEFAULT_PLANS } from "@/lib/permissions";
+import { usePublicPlatform } from "@/components/providers/PublicPlatformProvider";
 
 const MODULES = [
   {
@@ -88,6 +88,7 @@ const MODULES = [
 ];
 
 export default function LandingPage() {
+  const { plans } = usePublicPlatform();
   return (
     <div className="min-h-screen bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
       {/* Top Navbar */}
@@ -369,7 +370,7 @@ export default function LandingPage() {
           </div>
 
           <div className="mt-12 grid gap-4 md:grid-cols-3 lg:grid-cols-4">
-            {DEFAULT_PLANS.map((plan) => (
+            {plans.map((plan) => (
               <div
                 key={plan.id}
                 className={`flex flex-col rounded-2xl border p-5 ${

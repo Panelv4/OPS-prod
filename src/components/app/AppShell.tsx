@@ -475,6 +475,7 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
           const visibleItems = group.items.filter(
             (it) =>
               (!isClosing || it.href === "/app/settings") &&
+              (it.href === "/app/settings" || it.href === "/app/billing" || !session.tenant.enabledModules || session.tenant.enabledModules.includes(it.href === "/app" ? "dashboard" : it.href.split("/")[2])) &&
               (!it.permission ||
                 can(it.permission) ||
                 (it.href === "/app/hrms" && can("hrms:payroll"))),

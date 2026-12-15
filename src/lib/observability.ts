@@ -75,6 +75,8 @@ const KNOWN_ROUTES = new Set([
   "/api/hrms",
   "/api/inventory",
   "/api/notifications",
+  "/api/platform/[[...path]]",
+  "/api/public/platform",
   "/api/procurement",
   "/api/projects",
   "/api/sales/invoices",
@@ -211,6 +213,7 @@ export function routeTemplate(url: string): string {
     pathname.length > 1 && pathname.endsWith("/")
       ? pathname.slice(0, -1)
       : pathname;
+  if (normalized === "/api/platform" || normalized.startsWith("/api/platform/")) return "/api/platform/[[...path]]";
   return KNOWN_ROUTES.has(normalized) ? normalized : "/api/unmatched";
 }
 

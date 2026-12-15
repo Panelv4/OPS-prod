@@ -1,6 +1,7 @@
 /** @type {import('next').NextConfig} */
 const config = {
   poweredByHeader: false,
+  allowedDevOrigins: ['127.0.0.1', 'localhost', '*.e2b.app'],
   async rewrites() {
     return {
       beforeFiles: [

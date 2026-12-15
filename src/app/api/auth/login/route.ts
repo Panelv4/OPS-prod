@@ -16,6 +16,7 @@ import {
 import { readJson } from "@/lib/http";
 import { recordAuditLog } from "@/lib/audit";
 import { bindTenantScope, withTenantScope } from "@/db/tenant-context";
+import { getPlatformSettings } from "@/lib/platform-settings";
 
 const credentials = z
   .object({
@@ -34,6 +35,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
       await readJson(request),
     );
     const email = input.toLowerCase();
+    if ((await getPlatformSettings()).maintenanceMode) throw new ApiError(503, "Sign-in is temporarily unavailable during platform maintenance.");
     if (!(await checkRateLimit(`login-account:${email}`, 10, 300_000)).allowed)
       throw new ApiError(429, "Too many attempts. Try again later.");
     const [user] = await db
@@ -62,6 +64,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
         and(
           eq(workspaceMembers.userId, user.id),
           eq(workspaceMembers.status, "active"),
+          eq(tenants.platformSuspended, false),
           inArray(tenants.lifecycleStatus, ["active", "closing"]),
         ),
       )

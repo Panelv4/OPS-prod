@@ -204,6 +204,7 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           .for("update");
         if (!targetMember)
           throw new ApiError(409, "Membership is no longer active.");
+        await tx.update(tenants).set({ primaryOwnerUserId: targetUser.id, updatedAt: new Date() }).where(eq(tenants.id, ctx.tenantId));
         await tx
           .update(workspaceMembers)
           .set({ role: "administrator", title: "Administrator" })
