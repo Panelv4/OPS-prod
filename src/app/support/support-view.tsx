@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { OpsPilotLogo } from "@/components/brand/OpsPilotLogo";
 import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
+import { POLICY_NAV } from "@/components/legal/policy-page";
 
 const SUPPORT_EMAIL = "OpsPilot.admin@gmail.com";
 const mailto = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("OpsPilot support request")}`;
@@ -335,7 +336,7 @@ export default function SupportView() {
             © {new Date().getFullYear()} OpsPilot. From client brief One Operating
             System.
           </p>
-          <div className="flex items-center gap-5 text-xs font-medium text-slate-600 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-slate-600 dark:text-slate-400">
             <Link href="/" className="hover:text-slate-900 dark:hover:text-white">
               Home
             </Link>
@@ -348,6 +349,15 @@ export default function SupportView() {
             >
               White-label workspaces
             </Link>
+            {POLICY_NAV.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className="hover:text-slate-900 dark:hover:text-white"
+              >
+                {item.label}
+              </Link>
+            ))}
           </div>
         </div>
       </footer>

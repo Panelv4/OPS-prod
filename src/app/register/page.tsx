@@ -259,6 +259,38 @@ export default function RegisterPage() {
             </button>
           </form>
 
+          <div className="mt-4 text-center text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+            By launching a workspace you agree to our{" "}
+            <Link
+              href="/terms"
+              className="font-medium text-slate-700 hover:underline dark:text-slate-300"
+            >
+              Terms of Service
+            </Link>{" "}
+            and{" "}
+            <Link
+              href="/cancellation"
+              className="font-medium text-slate-700 hover:underline dark:text-slate-300"
+            >
+              Cancellation Policy
+            </Link>
+            ,{" "}
+            <Link
+              href="/refunds"
+              className="font-medium text-slate-700 hover:underline dark:text-slate-300"
+            >
+              Refund Policy
+            </Link>
+            , and acknowledge our{" "}
+            <Link
+              href="/privacy"
+              className="font-medium text-slate-700 hover:underline dark:text-slate-300"
+            >
+              Privacy Policy
+            </Link>
+            .
+          </div>
+
           <div className="mt-5 text-center text-xs text-slate-500 dark:text-slate-400">
             Already have a workspace?{" "}
             <Link

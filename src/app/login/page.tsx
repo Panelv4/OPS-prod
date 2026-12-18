@@ -138,6 +138,24 @@ export default function LoginPage() {
           <Link href="/demo" className="op-btn-secondary w-full">
             Explore the sample agency · no account required
           </Link>
+
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+            <Link href="/terms" className="hover:underline">
+              Terms
+            </Link>
+            <Link href="/privacy" className="hover:underline">
+              Privacy
+            </Link>
+            <Link href="/cancellation" className="hover:underline">
+              Cancellation
+            </Link>
+            <Link href="/refunds" className="hover:underline">
+              Refunds
+            </Link>
+            <Link href="/support" className="hover:underline">
+              Support
+            </Link>
+          </div>
         </div>
       </div>
     </div>

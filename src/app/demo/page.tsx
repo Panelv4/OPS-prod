@@ -64,6 +64,24 @@ export default function Demo() {
       <Link className="op-btn-primary" href="/register">
         Create an empty workspace
       </Link>
+
+      <nav className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <Link href="/privacy" className="hover:underline">
+          Privacy Policy
+        </Link>
+        <Link href="/terms" className="hover:underline">
+          Terms of Service
+        </Link>
+        <Link href="/cancellation" className="hover:underline">
+          Cancellation Policy
+        </Link>
+        <Link href="/refunds" className="hover:underline">
+          Refund Policy
+        </Link>
+        <Link href="/support" className="hover:underline">
+          Support &amp; Contact
+        </Link>
+      </nav>
     </main>
   );
 }

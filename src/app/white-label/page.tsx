@@ -156,6 +156,20 @@ export default function WhiteLabelPage() {
         <Link href="/" className="hover:underline">
           Back to OpsPilot
         </Link>
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+          <Link href="/privacy" className="hover:underline">
+            Privacy Policy
+          </Link>
+          <Link href="/terms" className="hover:underline">
+            Terms of Service
+          </Link>
+          <Link href="/cancellation" className="hover:underline">
+            Cancellation Policy
+          </Link>
+          <Link href="/refunds" className="hover:underline">
+            Refund Policy
+          </Link>
+        </div>
       </footer>
     </div>
   );

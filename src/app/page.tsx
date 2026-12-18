@@ -474,6 +474,21 @@ export default function LandingPage() {
             </Link>
           </div>
         </div>
+        <div className="mx-auto mt-6 flex max-w-6xl flex-wrap items-center justify-center gap-x-5 gap-y-2 px-4 text-xs font-medium text-slate-500 dark:text-slate-400 sm:justify-end sm:px-6">
+          <span className="text-slate-400 dark:text-slate-500">Legal:</span>
+          <Link href="/privacy" className="hover:text-slate-900 dark:hover:text-white">
+            Privacy Policy
+          </Link>
+          <Link href="/terms" className="hover:text-slate-900 dark:hover:text-white">
+            Terms of Service
+          </Link>
+          <Link href="/cancellation" className="hover:text-slate-900 dark:hover:text-white">
+            Cancellation Policy
+          </Link>
+          <Link href="/refunds" className="hover:text-slate-900 dark:hover:text-white">
+            Refund Policy
+          </Link>
+        </div>
       </footer>
     </div>
   );
