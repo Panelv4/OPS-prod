@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Only the no-Git file-deployment fallback needs a source revision. A linked
 // Git checkout already contains its own revision and never downloads anything.
-const sourceRevision = "b41883c85a4a29f5c568ec6bb647bb8b749b3262";
+const sourceRevision = "e5d5e1f3cc693e86f65d63cc50426a489ac9a177";
 const sourceArchive = `https://codeload.github.com/Panelv4/OPS-prod/tar.gz/${sourceRevision}`;
 
 async function exists(file) {
