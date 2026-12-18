@@ -42,6 +42,67 @@ export const subscriptionSchema = z.object({
 
 export const accountActionSchema = z.object({ action: z.enum(["suspend", "reactivate", "delete"]), reason: reasonSchema, confirmation: z.string().max(200).optional() }).strict();
 
+export const upiReviewSchema = z
+  .object({
+    status: z.enum(["verified", "rejected"]),
+    reason: z.string().trim().min(8, "Provide a reason of at least 8 characters.").max(500).optional(),
+  })
+  .strict()
+  .refine((body) => body.status !== "rejected" || Boolean(body.reason), {
+    message: "Rejection reason must be at least 8 characters.",
+    path: ["reason"],
+  });
+
+interface UpiReviewResult {
+  error?: string;
+  id?: number;
+  status?: string;
+  tenantId?: number;
+  accountName?: string;
+  plan?: string;
+  amountInr?: number;
+  reference?: string;
+}
+
+export async function reviewUpiClaim(
+  id: number,
+  body: z.infer<typeof upiReviewSchema>,
+  actor: PlatformActor,
+  request: Request,
+  hash: string,
+) {
+  if (!Number.isSafeInteger(id) || id < 1)
+    throw new ApiError(400, "Invalid payment claim.");
+  return db.transaction(async (tx) => {
+    const result = await tx.execute<{ data: UpiReviewResult }>(
+      sql`select public.opspilot_platform_review_upi_claim(${hash},${id},${body.status},${body.reason ?? null},${actor.fullName}) as data`,
+    );
+    const data = result.rows[0]?.data;
+    if (!data || data.error) {
+      const message = data?.error ?? "Payment claim could not be reviewed.";
+      const status = message.includes("not found")
+        ? 404
+        : message.includes("authorization")
+          ? 401
+          : message.includes("Invalid")
+            ? 400
+            : 409;
+      throw new ApiError(status, `${message.replace(/\.$/, "")}.`);
+    }
+    await platformAudit(tx, {
+      admin: actor,
+      action: `upi_claim.${body.status}`,
+      tenantId: data.tenantId ?? null,
+      tenantName: data.accountName ?? null,
+      before: { status: "pending", plan: data.plan, amountInr: data.amountInr, reference: data.reference },
+      after: { status: data.status, ...(body.status === "verified" ? { activatedPlan: data.plan } : {}) },
+      reason: body.reason ?? null,
+      ipAddress: getClientIp(request),
+    });
+    return data;
+  });
+}
+
 function safeAccount(tenant: typeof tenants.$inferSelect): Record<string, unknown> {
   return { id: tenant.id, name: tenant.name, slug: tenant.slug, industry: tenant.industry, currency: tenant.currency, jurisdiction: tenant.jurisdiction, address: tenant.address, website: tenant.website, taxId: tenant.taxId, primaryOwnerUserId: tenant.primaryOwnerUserId, plan: tenant.plan, subscriptionStatus: effectiveSubscriptionStatus(tenant), paidThrough: tenant.paidThrough, subscriptionStartedAt: tenant.subscriptionStartedAt, trialEndsAt: tenant.trialEndsAt, durationDays: tenant.subscriptionDurationDays, renewalMode: tenant.renewalMode, priceOverrideCents: tenant.priceOverrideCents, manualOverride: tenant.manualOverride, planEntitlements: tenant.planEntitlements, providerStatus: tenant.providerStatus, providerPlan: tenant.providerPlan, providerPaidThrough: tenant.providerPaidThrough, platformSuspended: tenant.platformSuspended, suspendedAt: tenant.suspendedAt, suspensionReason: tenant.suspensionReason };
 }

@@ -35,6 +35,12 @@ The platform control plane is separate from the workspace application. It is int
 - MRR is an estimate of active recurring assignments, not booked cash. Complimentary, Free and accounts with no renewal are excluded. `priceOverrideCents` is an override for the display/estimate only and does not manufacture a charge. Revenue totals are net of verified refunds in USD; no currency conversion is implied.
 - Account suspension is distinct from subscription cancellation. It immediately revokes ordinary sessions with that tenant active and prevents access, module use and due workflow execution. Reactivation restores access without inventing a subscription. A suspended account remains suspended even if a provider event arrives.
 
+## UPI QR payments
+
+When `UPI_ID` is set (with a positive `UPI_INR_PER_USD` rate, plus optional `UPI_INR_STARTER` / `UPI_INR_PRO` / `UPI_INR_BUSINESS` overrides), the workspace billing page shows a static UPI QR (`public/upi-qr.png`, encoding `upi://pay?pa=<UPI_ID>&cu=INR`) with the exact INR price per plan. A workspace owner pays in any UPI app and submits the transaction reference (UTR); that creates a `pending` claim, visible to the owner on the billing page. Claims are tenant-isolated, limited to three pending submissions per workspace, and a reference can only be used once.
+
+Verification is manual: on **Payments → UPI payment claims**, an administrator checks the transfer in the bank app and chooses Verify or Reject (rejection requires a reason of at least 8 characters). Verify marks the claim reviewed, activates the claimed plan for one catalog period from now with `subscription_source=manual` and `manual_override=true`, inserts a tenant `billing_events` row for the owner-visible history, and appends an immutable platform audit event. The QR is static (no amount encoded), so the displayed INR amount is authoritative; keep `UPI_INR_PER_USD` aligned with the price actually expected.
+
 ## Account deletion
 
 Deletion requires a reason and exact `DELETE <account-slug>` confirmation. It is blocked by legal hold or an active/nonterminal Stripe customer subscription. It is an explicit platform-owner/administrator operation, not ordinary workspace deletion. The guarded DB function checks current platform session authorization again, locks the target, writes the pre-deletion audit event and purges tenant data, ordinary sessions, members and identities where safe. It preserves anonymized verified revenue and audit history. Anonymized revenue has no tenant FK and contains only a SHA-256 pseudonymous invoice reference plus payment facts; it contains no workspace name, email or Stripe customer ID.
@@ -62,6 +68,8 @@ All endpoints below are under `/api/platform`; mutations require the separate co
 | POST | `/accounts/:id/subscription` | `action`: `set`,`extend`,`activate`,`cancel`,`release_override`; `reason` required |
 | POST | `/accounts/:id/action` | `action`: `suspend`,`reactivate`,`delete`; `reason` required; deletion also needs exact `confirmation` |
 | GET | `/payments` | Verified payment history; `q`,`plan`,`status`,`from`,`to`,`page`,`pageSize` |
+| GET | `/upi-claims` | UPI QR payment claims; `q`,`status`,`from`,`to`,`page`,`pageSize` |
+| PATCH | `/upi-claims/:id` | Review a claim (`status`: `verified` or `rejected`); `reason` required for rejection. Verifying activates the claimed plan for one period and writes tenant billing history plus a platform audit event |
 | GET | `/usage` | Aggregate usage and activity; optional `from`,`to` |
 | GET | `/audit` | Immutable audit; `q`,`tenantId`,`action`,`from`,`to`,`page`,`pageSize` |
 | GET / PATCH | `/settings` | Platform flags, announcement, trial, default plan; patch requires `reason` |

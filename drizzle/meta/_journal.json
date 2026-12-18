@@ -120,6 +120,13 @@
       "when": 1797311000000,
       "tag": "0016_integration_engine",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797608172124,
+      "tag": "0017_upi_payments",
+      "breakpoints": true
     }
   ]
 }

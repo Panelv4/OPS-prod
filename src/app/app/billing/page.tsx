@@ -2,10 +2,17 @@
 import { useLoadEffect } from "@/components/providers/useLoadEffect";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Check } from "lucide-react";
+import Image from "next/image";
+import { Check, Copy } from "lucide-react";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
-import { formatBytes, PageHeader, StatCard } from "@/components/ui/primitives";
+import {
+  formatBytes,
+  Modal,
+  PageHeader,
+  StatCard,
+} from "@/components/ui/primitives";
 import type { PlanDefinition } from "@/lib/permissions";
+import { formatInr } from "@/lib/upi";
 
 interface BillingPayload {
   currentPlan: string;
@@ -14,6 +21,21 @@ interface BillingPayload {
   manualOverride: boolean;
   paidThrough: string | null;
   mode: "test" | "off";
+  upi: {
+    upiId: string;
+    qrImage: string;
+    prices: Record<string, number | null>;
+  } | null;
+  claims: Array<{
+    id: number;
+    plan: string;
+    amountInr: number;
+    reference: string;
+    note: string | null;
+    status: "pending" | "verified" | "rejected";
+    reviewReason: string | null;
+    createdAt: string;
+  }>;
   hasCustomer: boolean;
   plans: PlanDefinition[];
   invoices: {
@@ -48,6 +70,10 @@ export default function BillingPage() {
   const { apiFetch, toast, can } = useWorkspace();
   const [data, setData] = useState<BillingPayload | null>(null);
   const [error, setError] = useState("");
+  const [upiPlan, setUpiPlan] = useState<string | null>(null);
+  const [upiReference, setUpiReference] = useState("");
+  const [upiNote, setUpiNote] = useState("");
+  const [upiBusy, setUpiBusy] = useState(false);
   const load = useCallback(async () => {
     try {
       const res = await apiFetch<BillingPayload>("/api/billing");
@@ -72,6 +98,56 @@ export default function BillingPage() {
       toast(e instanceof Error ? e.message : "Could not open billing", "error");
     }
   };
+
+  const planName = (id: string) =>
+    data?.plans.find((p) => p.id === id)?.name ?? id.toUpperCase();
+  const upiPriceFor = (plan: string) =>
+    (data?.upi?.prices[plan] ?? null) as number | null;
+  const openUpi = (plan: string) => {
+    if (!upiPriceFor(plan)) return;
+    setUpiReference("");
+    setUpiNote("");
+    setUpiPlan(plan);
+  };
+  const copyUpiId = async () => {
+    if (!data?.upi) return;
+    try {
+      await navigator.clipboard.writeText(data.upi.upiId);
+      toast("UPI ID copied.", "success");
+    } catch {
+      toast("Could not copy the UPI ID.", "error");
+    }
+  };
+  const submitUpiClaim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!upiPlan || !data?.upi || upiBusy) return;
+    setUpiBusy(true);
+    try {
+      await apiFetch("/api/billing", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "upi_claim",
+          plan: upiPlan,
+          reference: upiReference,
+          note: upiNote || undefined,
+        }),
+      });
+      toast("Payment reference submitted for verification.", "success");
+      setUpiPlan(null);
+      setUpiReference("");
+      setUpiNote("");
+      await load();
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? err.message
+          : "Could not submit payment reference",
+        "error",
+      );
+    } finally {
+      setUpiBusy(false);
+    }
+  };
   if (!can("workspace:billing"))
     return <p>Only the workspace owner can view billing.</p>;
   if (error) return <p role="alert">{error}</p>;
@@ -86,7 +162,9 @@ export default function BillingPage() {
         description={
           data.mode === "test"
             ? "Stripe sandbox only. No real charges. Plan changes require confirmed settlement."
-            : "Paid checkout is disabled. Prices below are proposals, not an offer to charge."
+            : data.upi
+              ? "Pay securely with any UPI app. Your plan activates after the payment reference is verified."
+              : "Paid checkout is disabled. Prices below are proposals, not an offer to charge."
         }
         actions={
           data.mode === "test" &&
@@ -127,6 +205,13 @@ export default function BillingPage() {
       <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
         {data.plans.map((p) => {
           const isCurrent = p.id === data.currentPlan;
+          const upiInr =
+            data.mode !== "test" &&
+            data.upi &&
+            p.id !== "community" &&
+            p.id !== "custom"
+              ? (data.upi.prices[p.id] ?? null)
+              : null;
           return (
             <div
               key={p.id}
@@ -176,10 +261,72 @@ export default function BillingPage() {
                       : `Select ${p.name}`}
                 </button>
               )}
+              {upiInr !== null && (
+                <button
+                  type="button"
+                  disabled={isCurrent || data.manualOverride}
+                  onClick={() => openUpi(p.id)}
+                  className={`mt-5 h-9 w-full rounded-lg text-xs font-semibold ${
+                    isCurrent || data.manualOverride
+                      ? "cursor-default bg-slate-100 text-slate-400 dark:bg-slate-800"
+                      : "op-btn-primary"
+                  }`}
+                >
+                  {isCurrent
+                    ? "Active Plan"
+                    : data.manualOverride
+                      ? "Managed by administrator"
+                      : `Pay with UPI · ${formatInr(upiInr)}`}
+                </button>
+              )}
             </div>
           );
         })}
       </div>
+
+      {/* UPI payment submissions */}
+      {data.upi && data.claims.length > 0 && (
+        <div className="op-card p-5">
+          <h3 className="text-sm font-semibold">Payment submissions</h3>
+          <p className="mt-1 text-xs text-slate-500">
+            UPI references are verified by an administrator before access
+            activates.
+          </p>
+          <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+            {data.claims.map((c) => (
+              <div
+                key={c.id}
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-medium">
+                    {planName(c.plan)} · {formatInr(c.amountInr)}
+                  </p>
+                  <p className="font-mono text-[11px] text-slate-500">
+                    {c.reference} · {new Date(c.createdAt).toLocaleString()}
+                  </p>
+                  {c.reviewReason && (
+                    <p className="text-[11px] text-slate-500">
+                      Note: {c.reviewReason}
+                    </p>
+                  )}
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    c.status === "verified"
+                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      : c.status === "rejected"
+                        ? "bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300"
+                        : "bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                  }`}
+                >
+                  {c.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Add-ons & History */}
       <div className="grid gap-6 lg:grid-cols-2">
@@ -220,6 +367,113 @@ export default function BillingPage() {
           </div>
         </div>
       </div>
+
+      {/* UPI payment modal */}
+      <Modal
+        open={Boolean(data.upi && upiPlan)}
+        onClose={() => {
+          if (!upiBusy) setUpiPlan(null);
+        }}
+        title={upiPlan ? `Pay by UPI — ${planName(upiPlan)}` : "Pay by UPI"}
+        subtitle="Scan, pay, then submit your transaction reference."
+      >
+        {data.upi && upiPlan && (
+          <div className="space-y-4">
+            <div className="flex flex-col items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-[#0D1422]">
+              <Image
+                src={data.upi.qrImage}
+                alt="UPI payment QR code"
+                width={224}
+                height={224}
+                className="rounded-lg"
+                priority
+              />
+              <p className="text-2xl font-bold tabular text-slate-900 dark:text-white">
+                {upiPriceFor(upiPlan) !== null
+                  ? formatInr(upiPriceFor(upiPlan)!)
+                  : ""}
+              </p>
+              <button
+                type="button"
+                onClick={copyUpiId}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate font-mono">{data.upi.upiId}</span>
+              </button>
+            </div>
+            <ol className="list-decimal space-y-1 pl-5 text-xs text-slate-600 dark:text-slate-400">
+              <li>
+                Scan with any UPI app (Google Pay, PhonePe, Paytm, BHIM) and pay
+                the exact amount shown above.
+              </li>
+              <li>
+                Copy the transaction reference (UTR) from your payment app.
+              </li>
+              <li>
+                Submit it below. Your plan activates once an administrator
+                verifies the payment.
+              </li>
+            </ol>
+            <form onSubmit={submitUpiClaim} className="space-y-3">
+              <div>
+                <label
+                  htmlFor="upi-reference"
+                  className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Transaction reference (UTR)
+                </label>
+                <input
+                  id="upi-reference"
+                  className="op-input"
+                  value={upiReference}
+                  onChange={(e) => setUpiReference(e.target.value)}
+                  placeholder="e.g. 123456789012"
+                  required
+                  minLength={6}
+                  maxLength={40}
+                  pattern="[A-Za-z0-9-]{6,40}"
+                  autoComplete="off"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="upi-note"
+                  className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Note (optional)
+                </label>
+                <input
+                  id="upi-note"
+                  className="op-input"
+                  value={upiNote}
+                  onChange={(e) => setUpiNote(e.target.value)}
+                  maxLength={200}
+                  placeholder="Anything the reviewer should know"
+                  autoComplete="off"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUpiPlan(null)}
+                  disabled={upiBusy}
+                  className="op-btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={upiBusy}
+                  className="op-btn-primary"
+                >
+                  {upiBusy ? "Submitting…" : "I have paid — submit reference"}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

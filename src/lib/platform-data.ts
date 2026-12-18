@@ -152,6 +152,27 @@ export async function listPayments(params: URLSearchParams, hash: string) {
   return { ...data, pagination: paginationMeta(page, pageSize, data.total) };
 }
 
+export async function listUpiClaims(params: URLSearchParams, hash: string) {
+  const { page, pageSize, offset } = pageParams(params);
+  const { from, to } = dateRange(params);
+  const status = params.get("status") || null;
+  if (status && !["pending", "verified", "rejected"].includes(status))
+    throw new ApiError(400, "Invalid claim status.");
+  const data = await platformData<{ items: unknown[]; total: number }>(
+    hash,
+    "upi_claims",
+    {
+      limit: pageSize,
+      offset,
+      from,
+      to,
+      search: (params.get("q") || "").trim().slice(0, 150) || null,
+      status,
+    },
+  );
+  return { ...data, pagination: paginationMeta(page, pageSize, data.total) };
+}
+
 export async function listAudit(params: URLSearchParams) {
   const { page, pageSize, offset } = pageParams(params);
   const { from, to } = dateRange(params);

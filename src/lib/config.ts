@@ -14,6 +14,16 @@ export function validateRuntimeConfig() {
   const url = new URL(process.env.DATABASE_URL || "about:blank");
   if (!["postgres:", "postgresql:"].includes(url.protocol))
     throw new Error("DATABASE_URL must identify a PostgreSQL database.");
+  const upiId = process.env.UPI_ID?.trim();
+  if (upiId) {
+    if (!/^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/i.test(upiId))
+      throw new Error("UPI_ID must be a valid UPI VPA such as name@bank.");
+    const rate = Number(process.env.UPI_INR_PER_USD);
+    if (!Number.isFinite(rate) || rate <= 0)
+      throw new Error(
+        "UPI_INR_PER_USD must be a positive number when UPI_ID is set.",
+      );
+  }
   if (process.env.NODE_ENV === "production") {
     const origin = new URL(process.env.APP_ORIGIN || "about:blank");
     const local = ["localhost", "127.0.0.1"].includes(origin.hostname);

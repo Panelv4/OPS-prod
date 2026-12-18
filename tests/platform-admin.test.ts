@@ -246,3 +246,50 @@ test("Platform logout revokes only the platform session", async () => {
   assert.equal((await admin.request("/api/platform/auth")).status, 401);
   assert.equal((await owner.request("/api/platform/auth")).status, 200);
 });
+
+test("UPI QR payment claims activate a plan only after platform verification", async () => {
+  type Billing = {
+    currentPlan: string;
+    subscriptionStatus: string;
+    upi: { upiId: string; qrImage: string; prices: Record<string, number | null> } | null;
+    claims: Array<{ id: number; plan: string; amountInr: number; reference: string; status: string; reviewReason: string | null }>;
+    history: Array<{ description: string }>;
+  };
+  const before = await ordinaryB.request<Billing>("/api/billing");
+  assert.equal(before.status, 200, JSON.stringify(before.data));
+  assert.ok(before.data.upi, "UPI payments must be configured for this suite");
+  assert.ok((before.data.upi!.prices.starter ?? 0) > 0, "Starter must have an INR price");
+  assert.notEqual(before.data.currentPlan, "starter", "verification must be what moves the plan");
+
+  const reference = `UTR-${tag.replaceAll("-", "").slice(0, 24).toUpperCase()}`;
+  const claim = await ordinaryB.request<{ ok: boolean; claim: { amountInr: number; reference: string } }>("/api/billing", { method: "POST", body: JSON.stringify({ action: "upi_claim", plan: "starter", reference, note: "Fixture payment" }) });
+  assert.equal(claim.status, 200, JSON.stringify(claim.data));
+  assert.equal(claim.data.claim.reference, reference);
+  assert.equal(claim.data.claim.amountInr, before.data.upi!.prices.starter);
+  assert.equal((await ordinaryB.request("/api/billing", { method: "POST", body: JSON.stringify({ action: "upi_claim", plan: "starter", reference }) })).status, 409, "a reference can only be submitted once");
+  assert.equal((await ordinaryB.request("/api/billing", { method: "POST", body: JSON.stringify({ action: "upi_claim", plan: "starter", reference: "ab" }) })).status, 400);
+
+  const pending = await owner.request<{ items: Array<{ id: number; tenantId: number; accountName: string; plan: string; amountInr: number; reference: string; status: string }> }>(`/api/platform/upi-claims?status=pending&q=${reference}`);
+  assert.equal(pending.status, 200, JSON.stringify(pending.data));
+  const row = pending.data.items.find((c) => c.reference === reference);
+  assert.ok(row, "the claim must be visible to the platform administrator");
+  assert.equal(row!.tenantId, tenantB);
+  assert.equal(row!.status, "pending");
+  assert.equal((await owner.request(`/api/platform/upi-claims/${row!.id}`, { method: "PATCH", body: JSON.stringify({ status: "rejected" }) })).status, 400, "rejection requires a reason");
+
+  const verified = await owner.request<{ status: string; plan: string }>(`/api/platform/upi-claims/${row!.id}`, { method: "PATCH", body: JSON.stringify({ status: "verified", reason: "Bank transfer confirmed" }) });
+  assert.equal(verified.status, 200, JSON.stringify(verified.data));
+  assert.equal(verified.data.status, "verified");
+  assert.equal((await owner.request(`/api/platform/upi-claims/${row!.id}`, { method: "PATCH", body: JSON.stringify({ status: "verified" }) })).status, 409, "a claim can only be reviewed once");
+
+  const after = await ordinaryB.request<Billing>("/api/billing");
+  assert.equal(after.data.currentPlan, "starter");
+  assert.equal(after.data.subscriptionStatus, "active");
+  assert.equal(after.data.claims[0]?.status, "verified");
+  assert.ok(after.data.history.some((h) => h.description.includes(reference)), "verification must be visible in tenant billing history");
+  assert.equal((await ordinaryB.request<{ tenant: { plan: string } }>("/api/auth/me")).data.tenant.plan, "starter");
+
+  const audit = await owner.request<{ items: Array<{ action: string; tenantId: number | null }> }>("/api/platform/audit?q=upi_claim");
+  assert.equal(audit.status, 200);
+  assert.ok(audit.data.items.some((a) => a.action === "upi_claim.verified" && a.tenantId === tenantB));
+});

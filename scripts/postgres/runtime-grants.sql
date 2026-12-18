@@ -23,7 +23,8 @@ GRANT SELECT, INSERT ON
   rate_windows, sessions, stock_movements, subscription_invoices, task_comments, tasks,
   tenants, transactions, users, vendors, workflow_executions, workflows, workspace_activity,
   workspace_invitations, workspace_members, workspace_milestones,
-  integrations, integration_runs, integration_events, integration_objects
+  integrations, integration_runs, integration_events, integration_objects,
+  upi_payment_claims
 TO opspilot_runtime;
 GRANT SELECT ON idempotency_keys TO opspilot_runtime;
 GRANT INSERT (tenant_id, key, operation, request_hash, created_by_user_id, expires_at)
@@ -61,6 +62,7 @@ GRANT EXECUTE ON FUNCTION opspilot_scrub_own_notifications(integer, integer) TO 
 GRANT EXECUTE ON FUNCTION opspilot_account_status(boolean,text,text,timestamp,timestamp,timestamp) TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_platform_authorized(text) TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_platform_data(text,text,integer,integer,integer,timestamptz,timestamptz,text,text,text) TO opspilot_runtime;
+GRANT EXECUTE ON FUNCTION opspilot_platform_review_upi_claim(text,integer,text,text,text) TO opspilot_runtime;
 GRANT EXECUTE ON FUNCTION opspilot_platform_delete_account(text,integer,text,text) TO opspilot_runtime;
 REVOKE ALL ON FUNCTION opspilot_purge_closed_workspace(integer, text, text, text) FROM opspilot_runtime;
 COMMIT;

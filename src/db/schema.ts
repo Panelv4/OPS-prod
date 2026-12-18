@@ -1651,6 +1651,42 @@ export const subscriptionInvoices = pgTable(
     index("subscription_invoice_workspace_idx").on(t.tenantId, t.periodEnd),
   ],
 ).enableRLS();
+
+// UPI QR payment submissions: workspace owners file a transaction reference;
+// platform administrators verify against the bank app before access activates.
+export const upiPaymentClaims = pgTable(
+  "upi_payment_claims",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    plan: text("plan").$type<PlanTier>().notNull(),
+    amountInr: integer("amount_inr").notNull(),
+    reference: text("reference").notNull(),
+    note: text("note"),
+    status: text("status")
+      .$type<"pending" | "verified" | "rejected">()
+      .notNull()
+      .default("pending"),
+    reviewReason: text("review_reason"),
+    reviewedAt: timestamp("reviewed_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    tenantPolicy(),
+    uniqueIndex("upi_claims_reference_idx").on(t.reference),
+    index("upi_claims_tenant_idx").on(t.tenantId),
+    index("upi_claims_status_idx").on(t.status),
+    check("upi_claims_plan_chk", sql`${t.plan} in ('starter','pro','business')`),
+    check("upi_claims_amount_chk", sql`${t.amountInr} > 0`),
+    check("upi_claims_status_chk", sql`${t.status} in ('pending','verified','rejected')`),
+    check(
+      "upi_claims_reviewed_chk",
+      sql`(${t.status} = 'pending' and ${t.reviewedAt} is null) or (${t.status} <> 'pending' and ${t.reviewedAt} is not null)`,
+    ),
+  ],
+).enableRLS();
 export const projectTime = pgTable(
   "project_time",
   {
