@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, ilike, inArray, lte, lt, or, sql, type SQL } from "drizzle-orm";
 import { db, type Database } from "@/db";
-import { platformAuditLogs, platformPlans, platformRevenue, tenants, users } from "@/db/schema";
+import { platformAuditLogs, platformPlans, platformRevenue, supportTickets, tenants, users } from "@/db/schema";
 import { ApiError } from "./http";
 import { paginationMeta } from "./pagination";
 import { effectivePlan, effectiveSubscriptionStatus, type SubscriptionFields } from "./plans";
@@ -171,6 +171,43 @@ export async function listUpiClaims(params: URLSearchParams, hash: string) {
     },
   );
   return { ...data, pagination: paginationMeta(page, pageSize, data.total) };
+}
+
+export async function listSupportTickets(params: URLSearchParams) {
+  const { page, pageSize, offset } = pageParams(params);
+  const { from, to } = dateRange(params);
+  const status = params.get("status") || null;
+  if (status && !["open", "responded", "closed"].includes(status))
+    throw new ApiError(400, "Invalid ticket status.");
+  const parts: SQL[] = [];
+  if (status)
+    parts.push(eq(supportTickets.status, status as "open" | "responded" | "closed"));
+  const q = (params.get("q") || "").trim().slice(0, 150);
+  if (q) {
+    const like = `%${escaped(q)}%`;
+    parts.push(
+      or(
+        ilike(supportTickets.name, like),
+        ilike(supportTickets.email, like),
+        ilike(supportTickets.topic, like),
+        ilike(supportTickets.message, like),
+      )!,
+    );
+  }
+  if (from) parts.push(gte(supportTickets.createdAt, from));
+  if (to) parts.push(lt(supportTickets.createdAt, to));
+  const where = and(...parts);
+  const [items, count] = await Promise.all([
+    db
+      .select()
+      .from(supportTickets)
+      .where(where)
+      .orderBy(desc(supportTickets.createdAt), desc(supportTickets.id))
+      .limit(pageSize)
+      .offset(offset),
+    db.select({ total: sql<number>`count(*)::int` }).from(supportTickets).where(where),
+  ]);
+  return { items, pagination: paginationMeta(page, pageSize, count[0]?.total ?? 0) };
 }
 
 export async function listAudit(params: URLSearchParams) {

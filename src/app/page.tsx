@@ -443,6 +443,12 @@ export default function LandingPage() {
           </p>
           <div className="flex items-center gap-5 text-xs font-medium text-slate-600 dark:text-slate-400">
             <Link
+              href="/support"
+              className="hover:text-slate-900 dark:hover:text-white"
+            >
+              Support &amp; Contact
+            </Link>
+            <Link
               href="/login"
               className="hover:text-slate-900 dark:hover:text-white"
             >

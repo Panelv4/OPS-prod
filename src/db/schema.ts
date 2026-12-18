@@ -1687,6 +1687,43 @@ export const upiPaymentClaims = pgTable(
     ),
   ],
 ).enableRLS();
+
+// Public support & contact messages submitted from /support. No workspace
+// linkage by design; platform administrators triage them from the console.
+export const supportTickets = pgTable(
+  "support_tickets",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    topic: text("topic")
+      .$type<"billing" | "payments" | "account" | "technical" | "other">()
+      .notNull()
+      .default("other"),
+    message: text("message").notNull(),
+    status: text("status")
+      .$type<"open" | "responded" | "closed">()
+      .notNull()
+      .default("open"),
+    responseNote: text("response_note"),
+    respondedAt: timestamp("responded_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("support_tickets_status_idx").on(t.status),
+    index("support_tickets_created_idx").on(t.createdAt),
+    check(
+      "support_tickets_topic_chk",
+      sql`${t.topic} in ('billing','payments','account','technical','other')`,
+    ),
+    check(
+      "support_tickets_status_chk",
+      sql`${t.status} in ('open','responded','closed')`,
+    ),
+  ],
+);
+
 export const projectTime = pgTable(
   "project_time",
   {

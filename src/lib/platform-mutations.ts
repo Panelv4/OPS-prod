@@ -1,8 +1,9 @@
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Database } from "@/db";
-import { platformAdmins, platformPlans, platformSessions, platformSettings, sessions, tenants, users, workspaceMembers, type PlanTier, type SubscriptionStatus } from "@/db/schema";
+import { platformAdmins, platformPlans, platformSessions, platformSettings, sessions, supportTickets, tenants, users, workspaceMembers, type PlanTier, type SubscriptionStatus } from "@/db/schema";
 import { ApiError } from "./http";
+import { enqueueMail } from "./mail";
 import { getClientIp, hashPassword, sanitizeText } from "./security";
 import { platformAudit, platformPassword } from "./platform-auth";
 import { getPlatformCatalog, getPlatformSettings } from "./platform-settings";
@@ -100,6 +101,100 @@ export async function reviewUpiClaim(
       ipAddress: getClientIp(request),
     });
     return data;
+  });
+}
+
+export const supportUpdateSchema = z
+  .object({
+    status: z.enum(["open", "responded", "closed"]),
+    responseNote: z
+      .string()
+      .trim()
+      .min(8, "Provide a response of at least 8 characters.")
+      .max(2000)
+      .optional(),
+  })
+  .strict()
+  .refine((body) => body.status !== "responded" || Boolean(body.responseNote), {
+    message: "A response note of at least 8 characters is required to respond.",
+    path: ["responseNote"],
+  });
+
+export async function respondSupportTicket(
+  id: number,
+  body: z.infer<typeof supportUpdateSchema>,
+  actor: PlatformActor,
+  request: Request,
+) {
+  if (!Number.isSafeInteger(id) || id < 1)
+    throw new ApiError(400, "Invalid support ticket.");
+  return db.transaction(async (tx) => {
+    const [ticket] = await tx
+      .select()
+      .from(supportTickets)
+      .where(eq(supportTickets.id, id))
+      .for("update");
+    if (!ticket) throw new ApiError(404, "Support ticket not found.");
+    const note = body.responseNote ?? null;
+    const [updated] = await tx
+      .update(supportTickets)
+      .set({
+        status: body.status,
+        responseNote: body.status === "open" ? null : note ?? ticket.responseNote,
+        respondedAt: body.status === "responded" ? new Date() : ticket.respondedAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(supportTickets.id, id))
+      .returning();
+    // Responding notifies the sender when their address belongs to an active
+    // workspace member; anonymous senders are answered directly by the admin.
+    // The membership check goes through the SECURITY DEFINER delivery function
+    // because workspace_members RLS hides other tenants from platform scope.
+    let notified = false;
+    if (body.status === "responded" && note) {
+      const [submitter] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            sql`lower(${users.email}) = ${ticket.email}`,
+            eq(users.accountStatus, "active"),
+          ),
+        )
+        .limit(1);
+      if (submitter) {
+        const check = await tx.execute<{ allowed: boolean }>(
+          sql`select public.opspilot_mail_delivery_allowed('notification', ${ticket.email}, ${submitter.id}, null) as allowed`,
+        );
+        if (check.rows[0]?.allowed) {
+          await enqueueMail(
+            tx,
+            "notification",
+            ticket.email,
+            `Reply to your OpsPilot support message:\n\n${note}\n\n— OpsPilot Support`,
+            new Date(Date.now() + 7 * 86400_000),
+            { userId: submitter.id },
+          );
+          notified = true;
+        }
+      }
+    }
+    await platformAudit(tx, {
+      admin: actor,
+      action: `support.${body.status}`,
+      before: { status: ticket.status },
+      after: { status: updated.status, notified },
+      reason: note,
+      ipAddress: getClientIp(request),
+    });
+    return {
+      id: updated.id,
+      status: updated.status,
+      responseNote: updated.responseNote,
+      respondedAt: updated.respondedAt,
+      updatedAt: updated.updatedAt,
+      notified,
+    };
   });
 }
 

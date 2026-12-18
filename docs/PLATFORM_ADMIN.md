@@ -20,6 +20,7 @@ The platform control plane is separate from the workspace application. It is int
 | Account detail | Business information and primary owner; owner contact edits revoke ordinary sessions if the email changes. Tabs cover overview, subscription, payment history, usage, members, login history and administrator audit. |
 | Subscriptions | Account-level subscription state and manual management; view or edit plan, start/expiration, renewal mode, custom price and entitlements. |
 | Payments | Stripe **test-mode** verified subscription settlements only, with plan, account, amount, refund, date and provider invoice/charge IDs. No manual complimentary invoice is generated. |
+| Support | Inbox of messages submitted from the public Support & Contact page: search, status filter (open/responded/closed), reply (notifies workspace owners by email), close and reopen with audit. |
 | Usage & Analytics | Aggregate active workspace seats, workflows, document storage (version bytes), AI token usage and API activity by module. No request payloads or individual activity is shown. |
 | Audit Logs | Immutable platform actions with administrator, account, before/after snapshots, reason and time. Search, date and account filters are database-side. |
 | Platform Settings | Registration gate, maintenance mode, announcement, default registration plan/trial days, catalog pricing/durations/quotas/modules and explicit administrator authorization. |
@@ -40,6 +41,12 @@ The platform control plane is separate from the workspace application. It is int
 When `UPI_ID` is set (with a positive `UPI_INR_PER_USD` rate, plus optional `UPI_INR_STARTER` / `UPI_INR_PRO` / `UPI_INR_BUSINESS` overrides), the workspace billing page shows a static UPI QR (`public/upi-qr.png`, encoding `upi://pay?pa=<UPI_ID>&cu=INR`) with the exact INR price per plan. A workspace owner pays in any UPI app and submits the transaction reference (UTR); that creates a `pending` claim, visible to the owner on the billing page. Claims are tenant-isolated, limited to three pending submissions per workspace, and a reference can only be used once.
 
 Verification is manual: on **Payments → UPI payment claims**, an administrator checks the transfer in the bank app and chooses Verify or Reject (rejection requires a reason of at least 8 characters). Verify marks the claim reviewed, activates the claimed plan for one catalog period from now with `subscription_source=manual` and `manual_override=true`, inserts a tenant `billing_events` row for the owner-visible history, and appends an immutable platform audit event. The QR is static (no amount encoded), so the displayed INR amount is authoritative; keep `UPI_INR_PER_USD` aligned with the price actually expected.
+
+## Support and contact
+
+The public `/support` page (linked from the site footer and the billing page) collects name, email, topic and message through `POST /api/support`, rate-limited per client and per address, and stores rows in `support_tickets`. Messages are deliberately not tenant-linked: anyone can write in, including visitors without a workspace.
+
+On **Support → Support inbox**, administrators search and filter the queue and can Respond (a note of at least 8 characters is required), Close (optional note) or Reopen. Responding to a sender whose email belongs to an active workspace member queues a `notification` email to that address through the regular mail pipeline; anonymous senders get no automatic email, and the console says so — reply to their address directly. Every status change writes a `support.*` platform audit event. `support_tickets` is intentionally without RLS (like other platform-managed tables) and is only reachable through the server-side APIs.
 
 ## Account deletion
 
@@ -70,6 +77,8 @@ All endpoints below are under `/api/platform`; mutations require the separate co
 | GET | `/payments` | Verified payment history; `q`,`plan`,`status`,`from`,`to`,`page`,`pageSize` |
 | GET | `/upi-claims` | UPI QR payment claims; `q`,`status`,`from`,`to`,`page`,`pageSize` |
 | PATCH | `/upi-claims/:id` | Review a claim (`status`: `verified` or `rejected`); `reason` required for rejection. Verifying activates the claimed plan for one period and writes tenant billing history plus a platform audit event |
+| GET | `/support-tickets` | Support inbox; `q`,`status`,`from`,`to`,`page`,`pageSize` |
+| PATCH | `/support-tickets/:id` | Update a ticket (`status`: `open`, `responded`, `closed`); `responseNote` (≥8 chars) required for `responded`, optional otherwise. Responding notifies a workspace-owner sender and writes a platform audit event |
 | GET | `/usage` | Aggregate usage and activity; optional `from`,`to` |
 | GET | `/audit` | Immutable audit; `q`,`tenantId`,`action`,`from`,`to`,`page`,`pageSize` |
 | GET / PATCH | `/settings` | Platform flags, announcement, trial, default plan; patch requires `reason` |

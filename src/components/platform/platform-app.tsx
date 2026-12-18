@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useLoadEffect } from "@/components/providers/useLoadEffect";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Activity, ArrowRight, BarChart3, Bell, BookOpen, Building2, ChevronDown, CreditCard, Database, FileClock, LayoutDashboard, Loader2, LogOut, Menu, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
+import { Activity, ArrowRight, BarChart3, Bell, BookOpen, Building2, ChevronDown, CreditCard, Database, FileClock, LayoutDashboard, LifeBuoy, Loader2, LogOut, Menu, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { OpsPilotLogo } from "@/components/brand/OpsPilotLogo";
 import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
@@ -17,6 +17,7 @@ const NAV = [
   { id: "accounts", label: "All Accounts", icon: Building2 },
   { id: "subscriptions", label: "Subscriptions", icon: CreditCard },
   { id: "payments", label: "Payments", icon: FileClock },
+  { id: "support", label: "Support", icon: LifeBuoy },
   { id: "usage", label: "Usage & Analytics", icon: BarChart3 },
   { id: "audit", label: "Audit Logs", icon: ShieldCheck },
   { id: "settings", label: "Platform Settings", icon: Settings },
@@ -60,7 +61,7 @@ export function PlatformAdminApp({ section = "overview", accountId }: { section?
   if (!admin) return <div className="flex min-h-screen flex-col bg-slate-50 dark:bg-[#0B0F17]"><header className="flex items-center justify-between px-6 py-5"><OpsPilotLogo size="md" /><ThemeToggleButton /></header><main className="flex flex-1 items-center justify-center px-4 py-10"><div className="w-full max-w-md"><div className="mb-6 flex items-center gap-3"><div className="rounded-2xl bg-indigo-600 p-3 text-white"><ShieldCheck className="h-6 w-6" /></div><div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">Control plane</p><h1 className="text-2xl font-semibold tracking-tight">Platform administrator sign in</h1></div></div><div className="op-card p-6 shadow-sm"><p className="mb-5 text-sm text-slate-500 dark:text-slate-400">Separate, explicitly authorized access for OpsPilot platform owners and administrators. Workspace owner credentials do not grant access.</p>{loginError && <ErrorBox message={loginError} />}<form onSubmit={login} className="mt-4 space-y-4"><Field label="Administrator email"><input className="op-input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></Field><Field label="Password"><input className="op-input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></Field><button className="op-btn-primary h-11 w-full" disabled={loginBusy}>{loginBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />} {loginBusy ? "Signing in…" : "Sign in to platform"}<ArrowRight className="ml-auto h-4 w-4" /></button></form></div><p className="mt-5 text-center text-xs text-slate-500">No public registration. The initial owner is bootstrapped through the secure environment.</p></div></main></div>;
   const active = NAV.find((n) => n.id === section) ?? NAV[0];
   return <PlanNamesProvider names={planNames}><div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100"><aside className={`fixed inset-y-0 left-0 z-40 w-64 border-r border-slate-200 bg-white transition-transform dark:border-slate-800 dark:bg-[#0D1422] lg:translate-x-0 ${mobile ? "translate-x-0" : "-translate-x-full"}`}><div className="flex h-16 items-center justify-between border-b border-slate-100 px-5 dark:border-slate-800"><OpsPilotLogo size="sm" /><button className="lg:hidden" aria-label="Close navigation" onClick={() => setMobile(false)}><X className="h-5 w-5" /></button></div><div className="px-4 py-5"><div className="mb-5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-3 dark:border-indigo-900/60 dark:bg-indigo-950/40"><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo-600 dark:text-indigo-400">Platform control plane</p><p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Global administration</p></div><nav className="space-y-1">{NAV.map((n) => <Link key={n.id} href={`/platform-admin/${n.id}`} onClick={() => setMobile(false)} className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${active.id === n.id ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300" : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"}`}><n.icon className="h-4 w-4" />{n.label}</Link>)}</nav></div><div className="absolute inset-x-0 bottom-0 border-t border-slate-100 p-4 dark:border-slate-800"><div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">{admin.fullName.split(" ").map((n) => n[0]).slice(0,2).join("")}</div><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold">{admin.fullName}</p><p className="truncate text-[11px] text-slate-500">{admin.role === "owner" ? "Platform owner" : "Platform administrator"}</p></div><button aria-label="Sign out" title="Sign out" onClick={logout}><LogOut className="h-4 w-4 text-slate-400" /></button></div></div></aside>{mobile && <button aria-label="Close navigation overlay" className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setMobile(false)} />}
-    <div className="lg:pl-64"><header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/90 px-4 backdrop-blur dark:border-slate-800 dark:bg-[#0D1422]/90 sm:px-6"><div className="flex items-center gap-3"><button className="lg:hidden" aria-label="Open navigation" onClick={() => setMobile(true)}><Menu className="h-5 w-5" /></button><span className="text-xs text-slate-500">Platform</span><span className="text-slate-300">/</span><span className="text-sm font-medium">{accountId ? "Account detail" : active.label}</span></div><div className="flex items-center gap-3"><span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 sm:inline-flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Authorized</span><ThemeToggleButton /><button aria-label="Sign out" className="rounded-lg border border-slate-200 p-2 text-slate-500 dark:border-slate-700" onClick={logout}><LogOut className="h-4 w-4" /></button></div></header><main className="mx-auto max-w-[1600px] space-y-6 p-4 sm:p-6 lg:p-8">{accountId ? <PlatformAccount id={accountId} api={api} notify={notify} /> : section === "overview" || section === "login" ? <OverviewPage api={api} /> : section === "accounts" || section === "subscriptions" ? <AccountsPage api={api} subscriptions={section === "subscriptions"} /> : section === "payments" ? <PaymentsPage api={api} notify={notify} /> : section === "usage" ? <UsagePage api={api} /> : section === "audit" ? <AuditPage api={api} /> : section === "settings" ? <PlatformSettings api={api} notify={notify} admin={admin} onPlansChanged={refreshPlanNames} /> : <TechnicalPage api={api} />}</main></div>{toast && <Toast {...toast} onClose={() => setToast(null)} />}</div></PlanNamesProvider>;
+    <div className="lg:pl-64"><header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/90 px-4 backdrop-blur dark:border-slate-800 dark:bg-[#0D1422]/90 sm:px-6"><div className="flex items-center gap-3"><button className="lg:hidden" aria-label="Open navigation" onClick={() => setMobile(true)}><Menu className="h-5 w-5" /></button><span className="text-xs text-slate-500">Platform</span><span className="text-slate-300">/</span><span className="text-sm font-medium">{accountId ? "Account detail" : active.label}</span></div><div className="flex items-center gap-3"><span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 sm:inline-flex"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Authorized</span><ThemeToggleButton /><button aria-label="Sign out" className="rounded-lg border border-slate-200 p-2 text-slate-500 dark:border-slate-700" onClick={logout}><LogOut className="h-4 w-4" /></button></div></header><main className="mx-auto max-w-[1600px] space-y-6 p-4 sm:p-6 lg:p-8">{accountId ? <PlatformAccount id={accountId} api={api} notify={notify} /> : section === "overview" || section === "login" ? <OverviewPage api={api} /> : section === "accounts" || section === "subscriptions" ? <AccountsPage api={api} subscriptions={section === "subscriptions"} /> : section === "payments" ? <PaymentsPage api={api} notify={notify} /> : section === "support" ? <SupportPage api={api} notify={notify} /> : section === "usage" ? <UsagePage api={api} /> : section === "audit" ? <AuditPage api={api} /> : section === "settings" ? <PlatformSettings api={api} notify={notify} admin={admin} onPlansChanged={refreshPlanNames} /> : <TechnicalPage api={api} />}</main></div>{toast && <Toast {...toast} onClose={() => setToast(null)} />}</div></PlanNamesProvider>;
 }
 
 function Header({ title, description, children }: { title: string; description: string; children?: React.ReactNode }) { return <div className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-semibold tracking-tight">{title}</h1><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{description}</p></div>{children}</div>; }
@@ -165,6 +166,128 @@ function UpiClaimsCard({ api, notify }: { api: <T = unknown>(path: string, init?
         </div>
       )}
     </div>
+  );
+}
+
+type SupportTicket = { id: number; name: string; email: string; topic: string; message: string; status: string; responseNote: string | null; respondedAt: string | null; createdAt: string; updatedAt: string };
+
+const SUPPORT_TOPIC_LABELS: Record<string, string> = { billing: "Billing", payments: "Payments", account: "Account", technical: "Technical", other: "Other" };
+
+function SupportPage({ api, notify }: { api: <T = unknown>(path: string, init?: RequestInit) => Promise<T>; notify: (message: string, error?: boolean) => void }) {
+  const [items, setItems] = useState<SupportTicket[]>([]);
+  const [pagination, setPagination] = useState<Pagination>(defaultPagination);
+  const [page, setPage] = useState(1);
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const p = new URLSearchParams({ page: String(page), pageSize: "20" });
+      if (q) p.set("q", q);
+      if (status) p.set("status", status);
+      const data = await api<{ items: SupportTicket[]; pagination: Pagination }>(`/api/platform/support-tickets?${p}`);
+      setItems(data.items);
+      setPagination(data.pagination);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not load support messages."); }
+    finally { setLoading(false); }
+  }, [api, page, q, status]);
+  useEffect(() => { const t = window.setTimeout(() => void load(), q ? 250 : 0); return () => window.clearTimeout(t); }, [load, q]);
+  const update = async (id: number, body: Record<string, unknown>, success: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await api<{ notified?: boolean }>(`/api/platform/support-tickets/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+      if (res && typeof res.notified === "boolean" && !res.notified && body.status === "responded") notify(`${success} The sender has no workspace account — reply to their email directly.`);
+      else notify(success);
+      await load();
+    } catch (e) { notify(e instanceof Error ? e.message : "Could not update the ticket.", true); }
+    finally { setBusy(false); }
+  };
+  const respond = (t: SupportTicket) => {
+    const input = window.prompt("Reply to the sender (at least 8 characters):");
+    if (input === null) return;
+    const note = input.trim();
+    if (note.length < 8) { notify("A response note must be at least 8 characters.", true); return; }
+    void update(t.id, { status: "responded", responseNote: note }, "Response saved and queued for the sender.");
+  };
+  const close = (t: SupportTicket) => {
+    const input = window.prompt("Closing note (optional — at least 8 characters if provided):");
+    if (input === null) return;
+    const note = input.trim();
+    if (note && note.length < 8) { notify("A note must be at least 8 characters; leave it blank instead.", true); return; }
+    void update(t.id, { status: "closed", ...(note ? { responseNote: note } : {}) }, "Ticket closed.");
+  };
+  const reopen = (t: SupportTicket) => { void update(t.id, { status: "open" }, "Ticket reopened."); };
+  return (
+    <>
+      <Header title="Support inbox" description="Messages from the public Support & Contact page, with replies sent back to workspace owners." />
+      <div className="op-card p-4">
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input aria-label="Search support messages" className="op-input pl-9" placeholder="Search name, email, topic or message" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+          </div>
+          <select aria-label="Filter ticket status" className="op-input" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+            <option value="">All statuses</option>
+            <option value="open">Open</option>
+            <option value="responded">Responded</option>
+            <option value="closed">Closed</option>
+          </select>
+        </div>
+      </div>
+      {error ? <ErrorBox message={error} retry={load} /> : loading ? <div className="op-card h-64 animate-pulse bg-slate-100 dark:bg-slate-800" /> : (
+        <div className="op-card overflow-hidden">
+          {!items.length ? <div className="p-4"><Empty title="No support messages" description="Messages from the Support & Contact page appear here as soon as they arrive." /></div> : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1080px] text-left text-sm">
+                <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-900/60 dark:text-slate-400">
+                  <tr>
+                    <th className="px-4 py-3">From</th>
+                    <th className="px-4 py-3">Topic</th>
+                    <th className="px-4 py-3">Message</th>
+                    <th className="px-4 py-3">Received</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((t) => (
+                    <tr key={t.id} className="border-t border-slate-100 align-top dark:border-slate-800">
+                      <td className="px-4 py-3"><p className="text-xs font-medium">{t.name}</p><p className="text-[11px] text-slate-500">{t.email}</p></td>
+                      <td className="px-4 py-3 text-xs capitalize">{SUPPORT_TOPIC_LABELS[t.topic] ?? t.topic}</td>
+                      <td className="max-w-md px-4 py-3">
+                        <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-300" title={t.message}>{t.message}</p>
+                        {t.responseNote && <p className="mt-1 line-clamp-2 text-[11px] text-emerald-700 dark:text-emerald-400" title={t.responseNote}>Reply: {t.responseNote}</p>}
+                      </td>
+                      <td className="px-4 py-3 text-xs">{date(t.createdAt)}</td>
+                      <td className="px-4 py-3"><Badge value={t.status} /></td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-2">
+                          {t.status !== "responded" && (
+                            <button type="button" disabled={busy} onClick={() => respond(t)} className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">Respond</button>
+                          )}
+                          {t.status !== "closed" && (
+                            <button type="button" disabled={busy} onClick={() => close(t)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300">Close</button>
+                          )}
+                          {t.status !== "open" && (
+                            <button type="button" disabled={busy} onClick={() => reopen(t)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300">Reopen</button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <Pager value={pagination} onChange={setPage} />
+        </div>
+      )}
+    </>
   );
 }
 

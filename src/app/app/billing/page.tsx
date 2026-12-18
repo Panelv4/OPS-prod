@@ -3,6 +3,7 @@ import { useLoadEffect } from "@/components/providers/useLoadEffect";
 
 import React, { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import { Check, Copy } from "lucide-react";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
@@ -327,6 +328,18 @@ export default function BillingPage() {
           </div>
         </div>
       )}
+
+      {/* Support link for payment follow-ups */}
+      <p className="text-xs text-slate-500 dark:text-slate-400">
+        Trouble with a payment or your plan?{" "}
+        <Link
+          href="/support"
+          className="font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+        >
+          Contact support
+        </Link>{" "}
+        — include your UPI reference so we can verify it in one step.
+      </p>
 
       {/* Add-ons & History */}
       <div className="grid gap-6 lg:grid-cols-2">

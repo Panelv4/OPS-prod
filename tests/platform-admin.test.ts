@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import Stripe from "stripe";
 import { db, pool } from "../src/db";
 import { withTenantScope } from "../src/db/tenant-context";
-import { platformAdmins, platformAuditLogs, platformPlans, platformRevenue, subscriptionInvoices, tenants, users } from "../src/db/schema";
+import { mailJobs, platformAdmins, platformAuditLogs, platformPlans, platformRevenue, subscriptionInvoices, tenants, users } from "../src/db/schema";
 import { reconcileBilling } from "../src/lib/billing";
 import { effectivePlan } from "../src/lib/plans";
 import { sha256 } from "../src/lib/security";
@@ -22,6 +22,7 @@ const adminPassword = `Admin9-${randomUUID()}`;
 const ordinaryA = makeClient(base), ordinaryB = makeClient(base), ordinaryC = makeClient(base), ordinaryD = makeClient(base);
 let tenantA = 0, tenantB = 0, tenantC = 0;
 let ownerId = 0;
+let bravoEmail = "";
 const passwords = new Map<string, string>();
 
 function platformClient() {
@@ -63,7 +64,9 @@ before(async () => {
   assert.match(login.raw.headers.get("set-cookie") || "", /HttpOnly/i);
   assert.match(login.raw.headers.get("set-cookie") || "", /SameSite=lax/i);
   tenantA = (await register(ordinaryA, `Platform Alpha ${tag}`, "a")).id;
-  tenantB = (await register(ordinaryB, `Platform Bravo ${tag}`, "b")).id;
+  const bravo = await register(ordinaryB, `Platform Bravo ${tag}`, "b");
+  tenantB = bravo.id;
+  bravoEmail = bravo.email;
 });
 
 after(async () => { await pool.end(); });
@@ -292,4 +295,49 @@ test("UPI QR payment claims activate a plan only after platform verification", a
   const audit = await owner.request<{ items: Array<{ action: string; tenantId: number | null }> }>("/api/platform/audit?q=upi_claim");
   assert.equal(audit.status, 200);
   assert.ok(audit.data.items.some((a) => a.action === "upi_claim.verified" && a.tenantId === tenantB));
+});
+
+test("Support and contact messages route to the platform inbox", async () => {
+  const marker = `support-${tag}`;
+
+  const bad = await ordinaryB.request("/api/support", { method: "POST", body: JSON.stringify({ name: "B", email: "not-an-email", topic: "payments", message: "short" }) });
+  assert.equal(bad.status, 400, JSON.stringify(bad.data));
+
+  const ok = await ordinaryB.request<{ ok: boolean }>("/api/support", { method: "POST", body: JSON.stringify({ name: "Bravo Owner", email: bravoEmail, topic: "payments", message: `${marker} UPI reference NEROOP24X paid but the plan is still not active.` }) });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.ok, true);
+
+  const inbox = await owner.request<{ items: Array<{ id: number; email: string; status: string }>; pagination: { total: number } }>(`/api/platform/support-tickets?q=${marker}`);
+  assert.equal(inbox.status, 200, JSON.stringify(inbox.data));
+  const ticket = inbox.data.items.find((t) => t.email === bravoEmail);
+  assert.ok(ticket, JSON.stringify(inbox.data));
+
+  assert.equal((await owner.request(`/api/platform/support-tickets/${ticket.id}`, { method: "PATCH", body: JSON.stringify({ status: "responded" }) })).status, 400, "a response requires a note");
+
+  const queuedBefore = (await db.select().from(mailJobs).where(eq(mailJobs.recipientHash, sha256(bravoEmail)))).length;
+  const respond = await owner.request<{ status: string; notified: boolean }>(`/api/platform/support-tickets/${ticket.id}`, { method: "PATCH", body: JSON.stringify({ status: "responded", responseNote: "We confirmed your UPI transfer; the plan is active for one period." }) });
+  assert.equal(respond.status, 200, JSON.stringify(respond.data));
+  assert.equal(respond.data.status, "responded");
+  assert.equal(respond.data.notified, true, "active workspace senders are notified by email");
+  const queuedAfter = (await db.select().from(mailJobs).where(eq(mailJobs.recipientHash, sha256(bravoEmail)))).length;
+  assert.ok(queuedAfter > queuedBefore, "responding must queue a notification to the sender");
+
+  assert.equal((await platformClient().request("/api/platform/support-tickets")).status, 401, "the inbox requires a platform session");
+  assert.equal((await ordinaryA.request("/api/platform/support-tickets")).status, 401, "workspace owners cannot read the platform inbox");
+
+  const closed = await owner.request<{ status: string }>(`/api/platform/support-tickets/${ticket.id}`, { method: "PATCH", body: JSON.stringify({ status: "closed" }) });
+  assert.equal(closed.status, 200, JSON.stringify(closed.data));
+  assert.equal(closed.data.status, "closed");
+
+  const reopen = await owner.request<{ status: string }>(`/api/platform/support-tickets/${ticket.id}`, { method: "PATCH", body: JSON.stringify({ status: "open" }) });
+  assert.equal(reopen.status, 200, JSON.stringify(reopen.data));
+  assert.equal(reopen.data.status, "open");
+
+  const filtered = await owner.request<{ items: Array<{ id: number }> }>(`/api/platform/support-tickets?q=${marker}&status=open`);
+  assert.equal(filtered.status, 200);
+  assert.ok(filtered.data.items.some((t) => t.id === ticket.id), "status filter must return the reopened ticket");
+
+  const supportAudit = await owner.request<{ items: Array<{ action: string }> }>(`/api/platform/audit?q=support.`);
+  assert.equal(supportAudit.status, 200);
+  assert.ok(supportAudit.data.items.some((a) => a.action === "support.responded"), "support transitions must be audited");
 });
