@@ -3,7 +3,7 @@ import { isReservedDemoEmail } from "@/lib/demo";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import { db } from "@/db";
 import { tenants, users, workspaceMembers } from "@/db/schema";
 import {
@@ -114,6 +114,30 @@ export const POST = withRequestScope(async function POST(request: Request) {
         const jurisdiction = body.jurisdiction || "IN";
         const catalog = await getPlatformCatalog(tx);
         const assignment = registrationAssignment(catalog, platformSettings);
+        if (assignment.subscriptionStatus === "trial") {
+          // Trial abuse guard: an owner email may hold only ONE currently-active
+          // trial across workspaces. Expired or paid history never blocks a new
+          // legitimate signup — only concurrent active trials do.
+          const [activeTrial] = await tx
+            .select({ id: tenants.id })
+            .from(tenants)
+            .innerJoin(workspaceMembers, eq(workspaceMembers.tenantId, tenants.id))
+            .innerJoin(users, eq(users.id, workspaceMembers.userId))
+            .where(
+              and(
+                eq(users.email, email),
+                eq(workspaceMembers.role, "owner"),
+                eq(tenants.subscriptionStatus, "trial"),
+                gt(tenants.trialEndsAt, new Date()),
+              ),
+            )
+            .limit(1);
+          if (activeTrial)
+            throw new ApiError(
+              409,
+              "An active free trial already exists for this email address. Sign in to your existing workspace instead.",
+            );
+        }
         [workspace] = await tx
           .insert(tenants)
           .values({

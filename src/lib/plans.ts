@@ -9,12 +9,18 @@ export interface PlanDefinition {
   id: PlanTier;
   name: string;
   usdCents: number;
+  /** Deliberate India price in whole rupees; independent of USD conversion. */
+  inrRupees: number;
   priceDisplay: string;
   period: string;
   tagline: string;
   aiTokenLimit: number;
   maxUsers: number;
+  maxClients: number;
+  maxActiveProjects: number;
   maxWorkflows: number;
+  aiOpsPerMonth: number;
+  automationExecsPerMonth: number;
   storageLimit: number;
   features: string[];
   highlighted: boolean;
@@ -23,17 +29,53 @@ export interface PlanDefinition {
   active: boolean;
 }
 
+const FEATURE_CATALOG: Record<string, string[]> = {
+  community: [
+    "1 user, 3 clients, 2 active projects",
+    "50 MB storage",
+    "Basic CRM, project management, invoicing & dashboard",
+    "10 AI operations/month",
+    "20 automation executions/month",
+  ],
+  starter: [
+    "3 users, 20 clients, 10 active projects",
+    "2 GB storage",
+    "CRM & sales pipeline, quotes, invoices, expenses",
+    "Basic finance, automation & reports",
+    "100 AI operations/month",
+    "500 automation executions/month",
+  ],
+  pro: [
+    "10 users, 100 clients, 40 active projects",
+    "10 GB storage",
+    "Full CRM, advanced invoicing & collections",
+    "Finance ledger, project budgets & advanced reporting",
+    "Advanced automation & OpsPilot Intelligence",
+    "500 AI operations/month",
+    "2,500 automation executions/month",
+  ],
+  business: [
+    "25 users, 500 clients, 150 active projects",
+    "50 GB storage",
+    "All Growth features",
+    "Advanced permissions, workflows & analytics",
+    "Priority support",
+    "2,000 AI operations/month",
+    "10,000 automation executions/month",
+  ],
+};
+
 export const DEFAULT_PLANS: PlanDefinition[] = catalog.map((p) => ({
   ...p,
   id: p.id as PlanTier,
   priceDisplay: `$${p.usdCents / 100}`,
-  period: "/ workspace per month · proposed USD",
+  period: "/ workspace per month · USD base",
   highlighted: p.id === "pro",
   storageLimit: p.storageMiB * 1024 * 1024,
   durationDays: 30,
   enabledModules: [...PLATFORM_MODULES],
   active: true,
-  features: [
+  features: FEATURE_CATALOG[p.id] ?? [
     `${p.maxUsers} included seats`,
     `${p.maxWorkflows} workflows`,
     `${p.storageMiB} MiB versioned files`,
@@ -49,8 +91,8 @@ export const ALL_DEFAULT_PLANS = [...DEFAULT_PLANS, CUSTOM_PLAN];
 
 export function planSnapshot(plan: PlanDefinition): PlanEntitlements {
   return {
-    planId: plan.id, usdCents: plan.usdCents, durationDays: plan.durationDays, maxUsers: plan.maxUsers, maxWorkflows: plan.maxWorkflows,
-    aiTokenLimit: plan.aiTokenLimit, storageLimit: plan.storageLimit,
+    planId: plan.id, usdCents: plan.usdCents, durationDays: plan.durationDays, maxUsers: plan.maxUsers, maxClients: plan.maxClients, maxActiveProjects: plan.maxActiveProjects, maxWorkflows: plan.maxWorkflows,
+    aiTokenLimit: plan.aiTokenLimit, aiOpsPerMonth: plan.aiOpsPerMonth, automationExecsPerMonth: plan.automationExecsPerMonth, storageLimit: plan.storageLimit,
     features: [...plan.features], enabledModules: [...plan.enabledModules],
   };
 }

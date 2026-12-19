@@ -23,6 +23,7 @@ import {
 import { OpsPilotLogo } from "@/components/brand/OpsPilotLogo";
 import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
 import { usePublicPlatform } from "@/components/providers/PublicPlatformProvider";
+import { usePricing } from "@/components/providers/PricingProvider";
 
 const MODULES = [
   {
@@ -89,6 +90,7 @@ const MODULES = [
 
 export default function LandingPage() {
   const { plans } = usePublicPlatform();
+  const { planPrice, pricing } = usePricing();
   return (
     <div className="min-h-screen bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
       {/* Top Navbar */}
@@ -364,8 +366,10 @@ export default function LandingPage() {
               Simple pricing for the whole workspace.
             </h2>
             <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
-              Proposed monthly USD pricing for discovery. Paid plans are not on
-              sale. Start free; no live charges.
+              USD is our base currency; prices below are localized for your
+              country. India is billed in INR, other regions show a converted
+              estimate with the billed currency disclosed. Start free; no live
+              charges.
             </p>
           </div>
 
@@ -380,20 +384,32 @@ export default function LandingPage() {
                 }`}
               >
                 <div className="text-sm font-semibold">{plan.name}</div>
-                <div className="mt-3 flex items-baseline gap-1 tabular">
-                  <span className="text-3xl font-bold tracking-tight">
-                    {plan.priceDisplay}
-                  </span>
-                </div>
-                <div
-                  className={`text-xs ${
-                    plan.highlighted
-                      ? "text-slate-300"
-                      : "text-slate-500 dark:text-slate-400"
-                  }`}
-                >
-                  {plan.period}
-                </div>
+                {(() => {
+                  const price = planPrice(plan.id);
+                  const converted =
+                    price && pricing && pricing.checkoutCurrency !== price.currency;
+                  return (
+                    <>
+                      <div className="mt-3 flex items-baseline gap-1 tabular">
+                        <span className="text-3xl font-bold tracking-tight">
+                          {price?.display ?? plan.priceDisplay}
+                        </span>
+                        <span className="text-sm font-medium">/month</span>
+                      </div>
+                      <div
+                        className={`text-xs ${
+                          plan.highlighted
+                            ? "text-slate-300"
+                            : "text-slate-500 dark:text-slate-400"
+                        }`}
+                      >
+                        {converted
+                          ? `Billed in ${pricing!.checkoutCurrency} ${plan.priceDisplay}/mo · ${price!.displayWithCode} estimate`
+                          : `per workspace · ${price?.currency ?? "USD"}`}
+                      </div>
+                    </>
+                  );
+                })()}
                 <p
                   className={`mt-3 text-xs leading-relaxed ${
                     plan.highlighted

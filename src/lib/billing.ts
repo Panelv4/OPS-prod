@@ -12,7 +12,7 @@ import {
 } from "@/db/schema";
 import { ApiError } from "./http";
 import { ALL_DEFAULT_PLANS, DEFAULT_PLANS, planSnapshot, type PlanDefinition } from "./plans";
-import { getPlatformCatalog } from "./platform-settings";
+import { getPlatformCatalog, getPlatformSettings } from "./platform-settings";
 import { sha256 } from "./security";
 import { enqueueMail } from "./mail";
 import { withTenantScope } from "@/db/tenant-context";
@@ -85,6 +85,8 @@ export async function hostedBilling(
   tenantId: number,
   action: "checkout" | "portal",
   planId?: string,
+  /** Detected billing country at checkout time (recorded for price locking). */
+  countryHint?: string | null,
 ) {
   const stripe = stripeTest();
   const origin = process.env.APP_ORIGIN;
@@ -171,8 +173,14 @@ export async function hostedBilling(
       customer,
       line_items: [{ price: checkoutPrice!, quantity: 1 }],
       payment_method_types: ["card"],
-      metadata: { plan: plan.id },
-      subscription_data: { metadata: { plan: plan.id, workspace: String(tenantId) } },
+      metadata: { plan: plan.id, ...(countryHint ? { country: countryHint } : {}) },
+      subscription_data: {
+        metadata: {
+          plan: plan.id,
+          workspace: String(tenantId),
+          ...(countryHint ? { country: countryHint } : {}),
+        },
+      },
       success_url: returnUrl,
       cancel_url: returnUrl,
     });
@@ -296,10 +304,13 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
       let subscriptionId = tenant.stripeSubscriptionId;
       let trialEndsAt: Date | null = null;
       let startedAt: Date | null = tenant.subscriptionStartedAt;
+      let checkoutCountry: string | null = null;
       if (current.length === 1 && !list.has_more) {
         const sub = current[0];
         subscriptionId = sub.id;
         providerStatus = sub.status;
+        if (typeof sub.metadata?.country === "string" && /^[A-Z]{2}$/.test(sub.metadata.country))
+          checkoutCountry = sub.metadata.country;
         const inv = sub.latest_invoice;
         const price = sub.items?.data?.[0]?.price;
         const pricePlan = ALL_DEFAULT_PLANS.find((p) => priceId(p.id) === price?.id || (price?.metadata?.opspilot_managed === "1" && price.metadata.opspilot_plan === p.id));
@@ -323,6 +334,19 @@ export async function reconcileBilling(stripe: Stripe, event: Stripe.Event) {
       if (!tenant.manualOverride) {
         const effectiveStatus = status === "active" || status === "canceling" ? "active" : status === "past_due" ? "past_due" : status === "trialing" ? "trial" : status === "canceled" ? "cancelled" : tenant.plan !== "community" ? "expired" : "free";
         Object.assign(patch, { plan: plan.id, paidThrough, trialEndsAt, aiTokenLimit: plan.aiTokenLimit, billingStatus: status, subscriptionStatus: effectiveStatus, subscriptionSource: "provider", subscriptionStartedAt: startedAt, renewalMode: status === "active" ? "auto" : "none", planEntitlements: planSnapshot(plan) });
+        if (plan.id !== "community" && paidThrough) {
+          // Lock the agreed terms: provider checkout is USD-only, so the exact
+          // transaction amount is the USD base price for the purchased plan.
+          const settings = await getPlatformSettings(tx);
+          Object.assign(patch, {
+            billingCurrency: "USD",
+            billingCountry: checkoutCountry ?? tenant.billingCountry,
+            agreedPriceMinor: plan.usdCents,
+            exchangeRateUsed: null,
+            exchangeRateAt: null,
+            pricingVersion: settings.pricingVersion,
+          });
+        }
       }
       await tx.update(tenants).set(patch).where(eq(tenants.id, tenant.id));
       if (tenant.plan !== plan.id || tenant.billingStatus !== status || tenant.providerStatus !== providerStatus) {

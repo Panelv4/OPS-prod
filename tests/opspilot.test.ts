@@ -248,6 +248,28 @@ async function run() {
     assert.equal(resB.status, 201);
     await assertSession(tenantB, emailB);
     assert.notEqual(tenantA.tenantId, tenantB.tenantId);
+
+    // Fixture plan: the multi-member RBAC/HR scenarios below need capacity
+    // above the Free plan's spec'd 1 seat (drizzle/0019) — run both fixture
+    // workspaces as paid business accounts with a future paid-through date.
+    for (const ownerEmail of [emailA, emailB]) {
+      // workspace_members is RLS-protected for raw pool queries; sessions
+      // (not RLS-scoped) carry the active tenant for the logged-in owner.
+      const upgraded = await pool.query(
+        `update tenants set plan='business', subscription_status='active', paid_through = now() + interval '30 days',
+ plan_entitlements = null
+         where id in (
+           select s.active_tenant_id from sessions s
+           join users u on u.id = s.user_id
+           where u.email = $1 and s.active_tenant_id is not null
+         )`,
+        [ownerEmail],
+      );
+      assert.ok(
+        (upgraded.rowCount ?? 0) >= 1,
+        `fixture workspace for ${ownerEmail} upgraded to business`,
+      );
+    }
   });
 
   await test("API Auth: Existing unverified accounts sign in; retired OTP endpoint does not send mail", async () => {
@@ -1375,7 +1397,7 @@ async function run() {
     assert.equal(up2.status, 400);
     assert.equal(
       (await tenantA.request("/api/billing")).data.currentPlan,
-      "community",
+      "business",
     );
     assert.equal(
       (

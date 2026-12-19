@@ -619,12 +619,24 @@ async function optionalHelp(ctx: AuthContext, question: string) {
 async function reserveUnits(ctx: AuthContext, units: number) {
   const month = new Date().toISOString().slice(0, 7);
   const used = sql`case when ${tenants.aiUsageMonth} = ${month} then ${tenants.aiTokensUsed} else 0 end`;
-  const quota = effectivePlan(ctx.tenant).aiTokenLimit;
+  const opsUsed = sql`case when ${tenants.aiOpsMonth} = ${month} then ${tenants.aiOpsUsed} else 0 end`;
+  const plan = effectivePlan(ctx.tenant);
+  const quota = plan.aiTokenLimit;
+  const opsQuota = plan.aiOpsPerMonth;
   const updated = await db
     .update(tenants)
-    .set({ aiTokensUsed: sql`${used} + ${units}`, aiUsageMonth: month })
+    .set({
+      aiTokensUsed: sql`${used} + ${units}`,
+      aiUsageMonth: month,
+      aiOpsUsed: sql`${opsUsed} + 1`,
+      aiOpsMonth: month,
+    })
     .where(
-      and(eq(tenants.id, ctx.tenantId), sql`${used} + ${units} <= ${quota}`),
+      and(
+        eq(tenants.id, ctx.tenantId),
+        sql`${used} + ${units} <= ${quota}`,
+        sql`${opsUsed} + 1 <= ${opsQuota}`,
+      ),
     )
     .returning({ id: tenants.id });
   if (!updated.length)

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight } from "lucide-react";
@@ -8,10 +8,20 @@ import { OpsPilotLogo } from "@/components/brand/OpsPilotLogo";
 import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
 import { saveClientSession } from "@/lib/client-session";
 import { usePublicPlatform } from "@/components/providers/PublicPlatformProvider";
+import { usePricing } from "@/components/providers/PricingProvider";
+
+const JURISDICTION_BY_COUNTRY: Record<string, string> = { IN: "IN", US: "US", GB: "GB", SG: "SG", CA: "CA", AU: "AU", AE: "AE" };
+const LEDGER_CURRENCY_BY_COUNTRY: Record<string, string> = {
+  IN: "INR", US: "USD", GB: "GBP", SG: "SGD", CA: "CAD", AU: "AUD", AE: "AED",
+  DE: "EUR", FR: "EUR", NL: "EUR", ES: "EUR", IT: "EUR", IE: "EUR", AT: "EUR",
+  PT: "EUR", FI: "EUR", BE: "EUR", GR: "EUR",
+};
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { registrationEnabled, maintenanceMode } = usePublicPlatform();
+  const { registrationEnabled, maintenanceMode, trialDays, defaultPlan, plans } = usePublicPlatform();
+  const { pricing } = usePricing();
+  const prefillRef = useRef(false);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -23,6 +33,22 @@ export default function RegisterPage() {
   const [useInvite, setUseInvite] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // Server-detected country (never browser timezone/language) pre-fills the
+  // tax jurisdiction and ledger currency when the mapping is unambiguous.
+  useEffect(() => {
+    if (prefillRef.current || !pricing?.country) return;
+    prefillRef.current = true;
+    const country = pricing.country;
+    const juris = JURISDICTION_BY_COUNTRY[country];
+    const cur = LEDGER_CURRENCY_BY_COUNTRY[country];
+    if (!juris && !cur) return;
+    // Deferred past the synchronous effect body (react-hooks/set-state-in-effect).
+    queueMicrotask(() => {
+      if (juris) setJurisdiction(juris);
+      if (cur) setCurrency(cur);
+    });
+  }, [pricing]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +101,36 @@ export default function RegisterPage() {
             Every business gets an isolated multi-tenant environment with
             dedicated RBAC.
           </p>
+
+          {(() => {
+            const trialPlan = plans.find((p) => p.id === defaultPlan);
+            const trialEligible = Boolean(trialPlan && trialPlan.usdCents > 0 && trialDays > 0);
+            return (
+              <div
+                className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+                  trialEligible
+                    ? "border-indigo-200 bg-indigo-50 text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200"
+                    : "border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
+                }`}
+              >
+                {trialEligible ? (
+                  <>
+                    <strong>{trialDays}-day free trial</strong> of {trialPlan!.name} —
+                    no card required. When the trial ends your workspace keeps all
+                    of its data and drops to the Free plan limits unless you
+                    upgrade; nothing is ever charged automatically.
+                  </>
+                ) : (
+                  <>
+                    Start on the Free plan — no card required. A {trialDays}-day
+                    free trial of paid features activates when you upgrade; at
+                    expiry you keep every record and nothing is charged
+                    automatically.
+                  </>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="mt-4 flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs dark:border-slate-800 dark:bg-slate-900">
             <button

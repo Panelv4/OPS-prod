@@ -6,14 +6,15 @@ import { platformAdmins, platformSessions } from "@/db/schema";
 import { ApiError } from "@/lib/http";
 import { clearPlatformCookie, platformAudit, platformCookieResponse, platformError, platformJson, platformLogin, platformPublicAdmin, readPlatformJson, requirePlatformAdmin } from "@/lib/platform-auth";
 import { getClientIp } from "@/lib/security";
-import { accountDetail, listAccounts, listAudit, listPayments, listSupportTickets, listUpiClaims, overview, usageAnalytics } from "@/lib/platform-data";
-import { accountAction, accountActionSchema, accountPatchSchema, adminCreateSchema, changeSubscription, createPlatformAdmin, editAccount, planPatchSchema, respondSupportTicket, reviewUpiClaim, setPlatformAdmin, settingsPatchSchema, subscriptionSchema, supportUpdateSchema, updatePlan, updateSettings, upiReviewSchema } from "@/lib/platform-mutations";
+import { accountDetail, listAccounts, listAudit, listPayments, listSupportTickets, listUpiClaims, overview, pricingOverview, usageAnalytics } from "@/lib/platform-data";
+import { accountAction, accountActionSchema, accountPatchSchema, adminCreateSchema, changeSubscription, createPlatformAdmin, deletePricingOverride, editAccount, planPatchSchema, pricingOverrideSchema, refreshExchangeRates, respondSupportTicket, reviewUpiClaim, setPlatformAdmin, settingsPatchSchema, subscriptionSchema, supportUpdateSchema, updatePlan, updateSettings, upiReviewSchema, upsertPricingOverride } from "@/lib/platform-mutations";
 import { getPlatformCatalog, getPlatformSettings } from "@/lib/platform-settings";
 import { getOperationalHealth } from "@/lib/operations-health";
 
 export const dynamic = "force-dynamic";
 const loginSchema = z.object({ email: z.string().trim().email().max(150), password: z.string().min(1).max(72) }).strict();
 const adminStatusSchema = z.object({ active: z.boolean(), reason: z.string().trim().min(8).max(500) }).strict();
+const reasonText = z.string().trim().min(8).max(500);
 
 type Context = { params: Promise<{ path?: string[] }> };
 async function route(request: Request, context: Context) {
@@ -55,6 +56,10 @@ async function route(request: Request, context: Context) {
     if (path[0] === "audit" && path.length === 1 && method === "GET") return platformJson(await listAudit(params));
     if (path[0] === "settings" && path.length === 1 && method === "GET") return platformJson({ settings: await getPlatformSettings(), plans: await getPlatformCatalog() });
     if (path[0] === "settings" && path.length === 1 && method === "PATCH") return platformJson(await updateSettings(settingsPatchSchema.parse(await readPlatformJson(request)), ctx.admin, request));
+    if (path[0] === "pricing" && path.length === 1 && method === "GET") return platformJson(await pricingOverview());
+    if (path[0] === "pricing" && path[1] === "overrides" && path.length === 2 && method === "POST") return platformJson(await upsertPricingOverride(pricingOverrideSchema.parse(await readPlatformJson(request)), ctx.admin, request), 201);
+    if (path[0] === "pricing" && path[1] === "overrides" && path.length === 3 && method === "DELETE") return platformJson(await deletePricingOverride(Number(path[2]), { reason: z.object({ reason: reasonText }).parse(await readPlatformJson(request)).reason }, ctx.admin, request));
+    if (path[0] === "pricing" && path[1] === "rates" && path.length === 2 && method === "POST") return platformJson(await refreshExchangeRates(ctx.admin, request));
     if (path[0] === "settings" && path.length === 3 && path[1] === "plans" && method === "PATCH") {
       if (!["community", "starter", "pro", "business", "custom"].includes(path[2])) throw new ApiError(404, "Plan not found.");
       return platformJson(await updatePlan(path[2] as "community" | "starter" | "pro" | "business" | "custom", planPatchSchema.parse(await readPlatformJson(request)), ctx.admin, request));

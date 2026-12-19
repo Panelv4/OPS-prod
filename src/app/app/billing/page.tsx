@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/primitives";
 import type { PlanDefinition } from "@/lib/permissions";
 import { formatInr } from "@/lib/upi";
+import { usePricing } from "@/components/providers/PricingProvider";
 
 interface BillingPayload {
   currentPlan: string;
@@ -21,6 +22,15 @@ interface BillingPayload {
   subscriptionStatus: string;
   manualOverride: boolean;
   paidThrough: string | null;
+  trialEndsAt: string | null;
+  agreement: {
+    billingCurrency: string | null;
+    billingCountry: string | null;
+    agreedPriceMinor: number | null;
+    exchangeRateUsed: number | null;
+    exchangeRateAt: string | null;
+    pricingVersion: number | null;
+  };
   mode: "test" | "off";
   upi: {
     upiId: string;
@@ -51,9 +61,18 @@ interface BillingPayload {
     seatsLimit: number;
     workflowsUsed: number;
     workflowsLimit: number;
+    clientsUsed: number;
+    clientsLimit: number;
+    activeProjectsUsed: number;
+    activeProjectsLimit: number;
     aiTokensUsed: number;
     aiTokensLimit: number;
+    aiOpsUsed: number;
+    aiOpsLimit: number;
+    automationExecsUsed: number;
+    automationExecsLimit: number;
     storageBytesUsed: number;
+    storageLimit: number;
     apiCallsCount: number;
   };
   history: Array<{
@@ -69,16 +88,29 @@ interface BillingPayload {
 
 export default function BillingPage() {
   const { apiFetch, toast, can } = useWorkspace();
+  const { planPrice, pricing } = usePricing();
   const [data, setData] = useState<BillingPayload | null>(null);
   const [error, setError] = useState("");
   const [upiPlan, setUpiPlan] = useState<string | null>(null);
   const [upiReference, setUpiReference] = useState("");
   const [upiNote, setUpiNote] = useState("");
   const [upiBusy, setUpiBusy] = useState(false);
+  const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
   const load = useCallback(async () => {
     try {
       const res = await apiFetch<BillingPayload>("/api/billing");
       setData(res);
+      // Derived at load time so the render stays pure (react-hooks/purity).
+      setTrialDaysLeft(
+        res.subscriptionStatus === "trial" && res.trialEndsAt
+          ? Math.max(
+              0,
+              Math.ceil(
+                (new Date(res.trialEndsAt).getTime() - Date.now()) / 86400000,
+              ),
+            )
+          : null,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load billing");
     }
@@ -178,6 +210,35 @@ export default function BillingPage() {
       />
 
       {data.manualOverride && <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 text-sm text-violet-800 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-200">Your subscription is managed by a platform administrator ({data.subscriptionStatus.replace(/_/g, " ")}).{data.paidThrough ? ` Current access ends ${new Date(data.paidThrough).toLocaleDateString()}.` : ""} Contact platform support to change it.</div>}
+      {data.subscriptionStatus === "trial" && data.trialEndsAt && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
+          <strong>
+            Free trial —{" "}
+            {trialDaysLeft ?? 0}{" "}
+            day(s) remaining
+          </strong>{" "}
+          (ends {new Date(data.trialEndsAt).toLocaleDateString()}). When the trial
+          ends you keep all your data and drop to the Free plan limits — nothing
+          is charged automatically.{" "}
+          <Link href="#plans" className="font-medium underline">
+            Upgrade before it ends
+          </Link>{" "}
+          to keep paid features.
+        </div>
+      )}
+      {data.agreement.billingCurrency && data.agreement.agreedPriceMinor !== null && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+          <strong className="text-slate-800 dark:text-slate-200">Locked agreement:</strong>{" "}
+          {data.agreement.billingCurrency}{" "}
+          {(data.agreement.agreedPriceMinor / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{" "}
+          per month{data.agreement.billingCountry ? ` · billed country ${data.agreement.billingCountry}` : ""}
+          {data.agreement.exchangeRateUsed
+            ? ` · rate snapshot ${data.agreement.exchangeRateUsed} (USD→${data.agreement.billingCurrency})${data.agreement.exchangeRateAt ? ` @ ${new Date(data.agreement.exchangeRateAt).toLocaleString()}` : ""}`
+            : ""}
+          {data.agreement.pricingVersion ? ` · pricing v${data.agreement.pricingVersion}` : ""}
+          . Future exchange-rate changes never alter this price; changes apply only at renewal with notice.
+        </div>
+      )}
       {/* Tenant Usage Telemetry */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
@@ -186,9 +247,24 @@ export default function BillingPage() {
           subtext={`Active plan: ${data.currentPlan.toUpperCase()}`}
         />
         <StatCard
-          label="AI Token Meter"
-          value={data.usage.aiTokensUsed.toLocaleString()}
-          subtext={`Limit: ${data.usage.aiTokensLimit.toLocaleString()} / mo`}
+          label="Clients"
+          value={`${data.usage.clientsUsed} / ${data.usage.clientsLimit}`}
+          subtext="CRM customer records"
+        />
+        <StatCard
+          label="Active Projects"
+          value={`${data.usage.activeProjectsUsed} / ${data.usage.activeProjectsLimit}`}
+          subtext="Completed & archived excluded"
+        />
+        <StatCard
+          label="AI Operations"
+          value={`${data.usage.aiOpsUsed} / ${data.usage.aiOpsLimit}`}
+          subtext={`${data.usage.aiTokensUsed.toLocaleString()} of ${data.usage.aiTokensLimit.toLocaleString()} usage units`}
+        />
+        <StatCard
+          label="Automation Executions"
+          value={`${data.usage.automationExecsUsed} / ${data.usage.automationExecsLimit}`}
+          subtext="Queued runs this month"
         />
         <StatCard
           label="Workflows Configured"
@@ -196,14 +272,39 @@ export default function BillingPage() {
           subtext="Event & scheduled automations"
         />
         <StatCard
-          label="Vault Storage & API"
+          label="Vault Storage"
           value={formatBytes(data.usage.storageBytesUsed)}
-          subtext={`${data.usage.apiCallsCount.toLocaleString()} workspace API calls`}
+          subtext={`of ${formatBytes(data.usage.storageLimit)} included`}
+        />
+        <StatCard
+          label="Workspace API Calls"
+          value={data.usage.apiCallsCount.toLocaleString()}
+          subtext="Lifetime counter"
         />
       </div>
+      {data.usage.storageLimit > 0 &&
+        data.usage.storageBytesUsed / data.usage.storageLimit >= 0.8 && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            Storage is {Math.round((data.usage.storageBytesUsed / data.usage.storageLimit) * 100)}% full (
+            {formatBytes(data.usage.storageBytesUsed)} of {formatBytes(data.usage.storageLimit)}).
+            Uploads are rejected once the limit is reached — existing files stay
+            available. Upgrade for more room.
+          </div>
+        )}
+      {data.usage.seatsUsed > data.usage.seatsLimit ||
+        data.usage.clientsUsed > data.usage.clientsLimit ||
+        data.usage.activeProjectsUsed > data.usage.activeProjectsLimit ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          Some resources exceed your current plan limits (kept from an earlier
+          plan or trial). Nothing was deleted — new {data.usage.seatsUsed > data.usage.seatsLimit ? "seats " : ""}
+          {data.usage.clientsUsed > data.usage.clientsLimit ? "clients " : ""}
+          {data.usage.activeProjectsUsed > data.usage.activeProjectsLimit ? "projects " : ""}
+          cannot be created until you upgrade or free capacity.
+        </div>
+      ) : null}
 
       {/* Plans Grid */}
-      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
+      <div id="plans" className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
         {data.plans.map((p) => {
           const isCurrent = p.id === data.currentPlan;
           const upiInr =
@@ -233,9 +334,14 @@ export default function BillingPage() {
                 )}
               </div>
               <div className="mt-3 text-2xl font-bold tabular text-slate-900 dark:text-white">
-                {p.priceDisplay}
+                {planPrice(p.id)?.display ?? p.priceDisplay}
+                <span className="text-sm font-medium">/mo</span>
               </div>
-              <div className="text-[11px] text-slate-500">{p.period}</div>
+              <div className="text-[11px] text-slate-500">
+                {pricing && pricing.checkoutCurrency !== (planPrice(p.id)?.currency ?? "USD")
+                  ? `Billed in ${pricing.checkoutCurrency} ${p.priceDisplay}/mo · ${planPrice(p.id)?.displayWithCode} estimate`
+                  : `per workspace · ${planPrice(p.id)?.currency ?? "USD"}`}
+              </div>
               <ul className="mt-4 flex-1 space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
                 {p.features.map((f) => (
                   <li key={f} className="flex items-start gap-1.5">

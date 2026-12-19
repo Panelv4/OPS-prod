@@ -49,6 +49,38 @@ const exec = promisify(execFile);
 const BASE_URL = process.env.TEST_BASE_URL || "http://127.0.0.1:3000";
 const PASSWORD = "PrivacyPass!2026";
 const tag = randomUUID().slice(0, 8);
+
+/** Free is spec'd at 1 seat (drizzle/0019); multi-member fixtures run as business. */
+async function upgradeFixtureWorkspace(email: string) {
+  const res = await pool.query(
+    `update tenants set plan='business', subscription_status='active',
+ plan_entitlements = null, paid_through = now() + interval '30 days'
+     where id in (select s.active_tenant_id from sessions s
+                  join users u on u.id = s.user_id
+                  where u.email = $1 and s.active_tenant_id is not null)`,
+    [email],
+  );
+  assert.ok((res.rowCount ?? 0) >= 1, `fixture workspace for ${email} upgraded`);
+}
+
+/**
+ * Closure/purge paths refuse to run while a paid-through period is active.
+ * Multi-member fixtures are upgraded to a paid plan for seat limits, so drop
+ * back to an unpaid state right before lifecycle (closure/purge) assertions —
+ * members already added keep their seats because capacity is only checked when
+ * members or invitations are created.
+ */
+async function unpayFixtureWorkspace(email: string) {
+  const res = await pool.query(
+    `update tenants set paid_through = null, subscription_status = 'free',
+ plan_entitlements = null
+     where id in (select s.active_tenant_id from sessions s
+                  join users u on u.id = s.user_id
+                  where u.email = $1 and s.active_tenant_id is not null)`,
+    [email],
+  );
+  assert.ok((res.rowCount ?? 0) >= 1, `fixture workspace for ${email} unpaid`);
+}
 const ips = new WeakMap<TestClient, string>();
 let nextIp = 1;
 
@@ -99,6 +131,7 @@ async function register(
   });
   assert.equal(response.status, 201, JSON.stringify(response.data));
   await assertSession(client, email);
+  await upgradeFixtureWorkspace(email);
 }
 
 async function inviteMember(
@@ -698,6 +731,9 @@ test("Account closure: rollback injection, sole-owner guard, transfer, revocatio
     }),
   });
   assert.equal(second.status, 201);
+  // The session switched to the brand-new workspace; keep the multi-member
+  // fixture above Free-plan seat limits there too.
+  await upgradeFixtureWorkspace(email);
   const tenantB = account.tenantId;
   const blocked = await account.request("/api/auth/delete", {
     method: "POST",
@@ -1563,11 +1599,8 @@ test("Closing workspace members keep account self-service and only safe workspac
   const owner = newClient();
   const outsideOwner = newClient();
   const memberEmail = `closing-depart-${tag}@example.test`;
-  await register(
-    owner,
-    `transition-owner-${tag}@example.test`,
-    `Transition closing ${tag}`,
-  );
+  const ownerEmail = `transition-owner-${tag}@example.test`;
+  await register(owner, ownerEmail, `Transition closing ${tag}`);
   await register(
     outsideOwner,
     `outside-owner-${tag}@example.test`,
@@ -1587,6 +1620,7 @@ test("Closing workspace members keep account self-service and only safe workspac
     201,
   );
   const outsideCode = await fixtureCode("invitation", memberEmail);
+  await unpayFixtureWorkspace(ownerEmail);
   const workspace = await owner.request<{ workspace: { slug: string } }>(
     "/api/workspace",
   );
@@ -1913,6 +1947,7 @@ test("Workspace purge: runtime denial, grace/legal-hold/confirmation guards, imm
       periodEnd: new Date(),
     });
   });
+  await unpayFixtureWorkspace(email);
   const slug = (
     await owner.request<{ workspace: { slug: string } }>("/api/workspace")
   ).data.workspace.slug;

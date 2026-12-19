@@ -5,7 +5,7 @@ import { ALL_DEFAULT_PLANS, DEFAULT_PLANS, planSnapshot, type PlanDefinition } f
 
 export function catalogPlan(row: typeof platformPlans.$inferSelect): PlanDefinition {
   const fallback = ALL_DEFAULT_PLANS.find((p) => p.id === row.id) ?? DEFAULT_PLANS[0];
-  return { ...fallback, id: row.id, name: row.name, usdCents: row.usdCents, priceDisplay: `$${row.usdCents / 100}`, period: row.durationDays === 30 ? "/ workspace per month · proposed USD" : `/ workspace per ${row.durationDays} days · proposed USD`, maxUsers: row.maxUsers, maxWorkflows: row.maxWorkflows, aiTokenLimit: row.aiTokenLimit, storageLimit: Number(row.storageLimit), features: row.features, enabledModules: row.enabledModules, durationDays: row.durationDays, active: row.active };
+  return { ...fallback, id: row.id, name: row.name, usdCents: row.usdCents, inrRupees: row.inrPrice, priceDisplay: `$${row.usdCents / 100}`, period: row.durationDays === 30 ? "/ workspace per month · USD base" : `/ workspace per ${row.durationDays} days · USD base`, maxUsers: row.maxUsers, maxClients: row.maxClients, maxActiveProjects: row.maxActiveProjects, maxWorkflows: row.maxWorkflows, aiTokenLimit: row.aiTokenLimit, aiOpsPerMonth: row.aiOpsPerMonth, automationExecsPerMonth: row.automationExecsPerMonth, storageLimit: Number(row.storageLimit), features: row.features, enabledModules: row.enabledModules, durationDays: row.durationDays, active: row.active };
 }
 
 export async function getPlatformSettings(store: Database = db) {
@@ -34,5 +34,5 @@ export function registrationAssignment(catalog: PlanDefinition[], settings: Pick
 
 export async function publicPlatformSettings() {
   const [settings, catalog] = await Promise.all([getPlatformSettings(), getPlatformCatalog()]);
-  return { registrationEnabled: settings.registrationEnabled, maintenanceMode: settings.maintenanceMode, announcementEnabled: settings.announcementEnabled, announcement: settings.announcementEnabled ? settings.announcement : "", trialDays: settings.trialDays, plans: catalog.filter((p) => p.active) };
+  return { registrationEnabled: settings.registrationEnabled, maintenanceMode: settings.maintenanceMode, announcementEnabled: settings.announcementEnabled, announcement: settings.announcementEnabled ? settings.announcement : "", trialDays: settings.trialDays, defaultPlan: settings.defaultPlan, plans: catalog.filter((p) => p.active) };
 }

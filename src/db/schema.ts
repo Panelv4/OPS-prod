@@ -3,6 +3,7 @@ import {
   serial,
   integer,
   bigint,
+  numeric,
   text,
   boolean,
   timestamp,
@@ -95,8 +96,12 @@ export interface PlanEntitlements {
   usdCents?: number;
   durationDays?: number;
   maxUsers: number;
+  maxClients?: number;
+  maxActiveProjects?: number;
   maxWorkflows: number;
   aiTokenLimit: number;
+  aiOpsPerMonth?: number;
+  automationExecsPerMonth?: number;
   storageLimit: number;
   features: string[];
   enabledModules: string[];
@@ -197,12 +202,23 @@ export const tenants = pgTable(
     providerPlan: text("provider_plan").$type<PlanTier>(),
     providerStatus: text("provider_status"),
     providerPaidThrough: timestamp("provider_paid_through"),
+    // Locked agreement terms for the current subscription (null = legacy predating global pricing).
+    billingCurrency: text("billing_currency"),
+    billingCountry: text("billing_country"),
+    agreedPriceMinor: integer("agreed_price_minor"),
+    exchangeRateUsed: numeric("exchange_rate_used", { precision: 18, scale: 8 }),
+    exchangeRateAt: timestamp("exchange_rate_at", { withTimezone: true }),
+    pricingVersion: integer("pricing_version"),
     planEntitlements: jsonb("plan_entitlements").$type<PlanEntitlements>(),
     platformSuspended: boolean("platform_suspended").notNull().default(false),
     suspendedAt: timestamp("suspended_at"),
     suspensionReason: text("suspension_reason"),
     aiTokensUsed: integer("ai_tokens_used").notNull().default(0),
     aiTokenLimit: integer("ai_token_limit").notNull().default(50000),
+    aiOpsUsed: integer("ai_ops_used").notNull().default(0),
+    aiOpsMonth: text("ai_ops_month").notNull().default(""),
+    automationExecsUsed: integer("automation_execs_used").notNull().default(0),
+    automationExecsMonth: text("automation_execs_month").notNull().default(""),
     storageBytesUsed: bigint("storage_bytes_used", { mode: "number" })
       .notNull()
       .default(0),
@@ -291,9 +307,16 @@ export const platformSettings = pgTable("platform_settings", {
   announcement: text("announcement").notNull().default(""),
   trialDays: integer("trial_days").notNull().default(14),
   defaultPlan: text("default_plan").$type<PlanTier>().notNull().default("community"),
+  /** Per-currency psychological rounding rules for converted prices, e.g. {"EUR":{"mode":"charm9"}}. */
+  roundingRules: jsonb("rounding_rules")
+    .$type<Record<string, { mode: "nearest" | "charm9" | "ceil" | "none"; step?: number }>>()
+    .notNull()
+    .default({}),
+  /** Bumped whenever configured plan prices change; stored on new agreements for deterministic replay. */
+  pricingVersion: integer("pricing_version").notNull().default(1),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   updatedByAdminId: integer("updated_by_admin_id").references(() => platformAdmins.id, { onDelete: "set null" }),
-}, (t) => [check("platform_settings_singleton_chk", sql`${t.id} = 1 and ${t.trialDays} between 0 and 365`)]);
+}, (t) => [check("platform_settings_singleton_chk", sql`${t.id} = 1 and ${t.trialDays} between 0 and 365 and ${t.pricingVersion} >= 1`)]);
 
 // Anonymized financial totals survive account erasure; no tenant/user FK or name is retained.
 export const platformRevenue = pgTable("platform_revenue", {
@@ -309,16 +332,64 @@ export const platformPlans = pgTable("platform_plans", {
   id: text("id").$type<PlanTier>().primaryKey(),
   name: text("name").notNull(),
   usdCents: integer("usd_cents").notNull(),
+  /** Deliberate India price in whole INR; independent of USD conversion. */
+  inrPrice: integer("inr_price").notNull().default(0),
   durationDays: integer("duration_days").notNull().default(30),
   maxUsers: integer("max_users").notNull(),
+  maxClients: integer("max_clients").notNull().default(3),
+  maxActiveProjects: integer("max_active_projects").notNull().default(2),
   maxWorkflows: integer("max_workflows").notNull(),
   aiTokenLimit: integer("ai_token_limit").notNull(),
+  aiOpsPerMonth: integer("ai_ops_per_month").notNull().default(10),
+  automationExecsPerMonth: integer("automation_execs_per_month").notNull().default(20),
   storageLimit: bigint("storage_limit", { mode: "number" }).notNull(),
   features: jsonb("features").$type<string[]>().notNull().default([]),
   enabledModules: jsonb("enabled_modules").$type<string[]>().notNull().default([]),
   active: boolean("active").notNull().default(true),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [check("platform_plan_values_chk", sql`${t.id} in ('community','starter','pro','business','custom') and ${t.usdCents} >= 0 and ${t.durationDays} between 1 and 3650 and ${t.maxUsers} between 1 and 100000 and ${t.maxWorkflows} between 0 and 100000 and ${t.aiTokenLimit} between 0 and 1000000000 and ${t.storageLimit} between 0 and 1099511627776`)]);
+}, (t) => [
+  check("platform_plan_values_chk", sql`${t.id} in ('community','starter','pro','business','custom') and ${t.usdCents} >= 0 and ${t.durationDays} between 1 and 3650 and ${t.maxUsers} between 1 and 100000 and ${t.maxWorkflows} between 0 and 100000 and ${t.aiTokenLimit} between 0 and 1000000000 and ${t.storageLimit} between 0 and 1099511627776`),
+  check("platform_plan_pricing_chk", sql`${t.inrPrice} >= 0 and ${t.maxClients} >= 0 and ${t.maxActiveProjects} >= 0 and ${t.aiOpsPerMonth} >= 0 and ${t.automationExecsPerMonth} >= 0`),
+]);
+
+// Regional/country pricing overrides beat exchange-rate conversion (priority 1-2).
+// India's deliberate INR pricing lives on platform_plans.inr_price and is checked
+// before conversion; no override row is required for it.
+export const pricingOverrides = pgTable(
+  "pricing_overrides",
+  {
+    id: serial("id").primaryKey(),
+    scopeType: text("scope_type").$type<"country" | "region">().notNull(),
+    scopeValue: text("scope_value").notNull(),
+    planId: text("plan_id").$type<PlanTier>().notNull(),
+    currency: text("currency").notNull(),
+    amountMinor: integer("amount_minor").notNull(),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("pricing_overrides_scope_plan_idx").on(t.scopeType, t.scopeValue, t.planId),
+    index("pricing_overrides_plan_idx").on(t.planId),
+    check("pricing_overrides_scope_chk", sql`${t.scopeType} in ('country','region') and length(${t.scopeValue}) between 2 and 16 and upper(${t.scopeValue}) = ${t.scopeValue}`),
+    check("pricing_overrides_amount_chk", sql`${t.amountMinor} >= 0`),
+    check("pricing_overrides_currency_chk", sql`length(${t.currency}) = 3 and upper(${t.currency}) = ${t.currency}`),
+  ],
+);
+
+// Server-side USD→currency snapshot with rate, timestamp and source.
+export const exchangeRates = pgTable(
+  "exchange_rates",
+  {
+    currency: text("currency").primaryKey(),
+    rate: numeric("rate", { precision: 18, scale: 8 }).notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull(),
+    source: text("source").notNull(),
+  },
+  (t) => [
+    check("exchange_rates_value_chk", sql`length(${t.currency}) = 3 and upper(${t.currency}) = ${t.currency} and ${t.rate} > 0`),
+  ],
+);
 
 export const workspaceMembers = pgTable(
   "workspace_members",

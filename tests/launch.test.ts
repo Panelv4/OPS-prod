@@ -421,7 +421,7 @@ tenantTest("Settlement reconciliation: trusted customer, price, receipt, replay,
     status: "paid",
     paid_out_of_band: false,
     currency: "usd",
-    amount_paid: 5900,
+    amount_paid: 7900,
     livemode: false,
     lines: {
       has_more: false,
@@ -432,7 +432,7 @@ tenantTest("Settlement reconciliation: trusted customer, price, receipt, replay,
           proration: false,
           price: {
             id: price,
-            unit_amount: 5900,
+            unit_amount: 7900,
             currency: "usd",
             recurring: { interval: "month", interval_count: 1 },
           },
@@ -446,7 +446,7 @@ tenantTest("Settlement reconciliation: trusted customer, price, receipt, replay,
       customer,
       status: "succeeded",
       captured: true,
-      amount_captured: 5900,
+      amount_captured: 7900,
       amount_refunded: 0,
       currency: "usd",
       livemode: false,
@@ -520,13 +520,13 @@ tenantTest("Settlement reconciliation: trusted customer, price, receipt, replay,
   cancelAtEnd = true;
   await reconcileBilling(stripe, event("customer.subscription.updated", "end"));
   assert.equal((await state()).billingStatus, "canceling");
-  inv.charge.amount_refunded = 5900;
+  inv.charge.amount_refunded = 7900;
   await reconcileBilling(
     stripe,
     event("charge.refunded", "refund", {
       id: inv.charge.id,
       customer,
-      amount_refunded: 5900,
+      amount_refunded: 7900,
     }),
   );
   assert.equal(effectivePlan(await state()).id, "community");
@@ -537,7 +537,7 @@ tenantTest("Settlement reconciliation: trusted customer, price, receipt, replay,
         [tenantId],
       )
     ).rows[0].refunded_cents,
-    5900,
+    7900,
   );
   status = "past_due";
   await reconcileBilling(stripe, event("invoice.payment_failed", "failed"));

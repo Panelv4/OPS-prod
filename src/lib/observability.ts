@@ -79,6 +79,7 @@ const KNOWN_ROUTES = new Set([
   "/api/notifications",
   "/api/platform/[[...path]]",
   "/api/public/platform",
+  "/api/public/pricing",
   "/api/procurement",
   "/api/projects",
   "/api/sales/invoices",

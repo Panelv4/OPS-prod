@@ -148,18 +148,18 @@ test("Stripe events preserve manual overrides and verified payments remain separ
   const customer = `cus_platform_${tag}`, sub = `sub_platform_${tag}`, price = `price_platform_${tag}`, invoiceId = `in_platform_${tag}`, chargeId = `ch_platform_${tag}`;
   process.env.STRIPE_PRICE_PRO = price;
   await db.update(tenants).set({ stripeCustomerId: customer }).where(eq(tenants.id, tenantA));
-  const inv = { id: invoiceId, subscription: sub, customer, status: "paid", paid_out_of_band: false, currency: "usd", amount_paid: 5900, livemode: false, created: Math.floor(Date.now()/1000), lines: { has_more: false, data: [{ type: "subscription", quantity: 1, proration: false, price: { id: price, unit_amount: 5900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, period: { end: Math.floor(Date.now()/1000)+2592000 } }] }, charge: { id: chargeId, invoice: invoiceId, customer, status: "succeeded", captured: true, amount_captured: 5900, amount_refunded: 0, currency: "usd", livemode: false, disputed: false } };
+  const inv = { id: invoiceId, subscription: sub, customer, status: "paid", paid_out_of_band: false, currency: "usd", amount_paid: 7900, livemode: false, created: Math.floor(Date.now()/1000), lines: { has_more: false, data: [{ type: "subscription", quantity: 1, proration: false, price: { id: price, unit_amount: 7900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, period: { end: Math.floor(Date.now()/1000)+2592000 } }] }, charge: { id: chargeId, invoice: invoiceId, customer, status: "succeeded", captured: true, amount_captured: 7900, amount_refunded: 0, currency: "usd", livemode: false, disputed: false } };
   const stripe = { invoices: { retrieve: async () => inv }, subscriptions: { list: async () => ({ has_more: false, data: [{ id: sub, livemode: false, status: "active", latest_invoice: inv, cancel_at_period_end: false, items: { data: [{ price: inv.lines.data[0].price }] } }] }) } } as unknown as Stripe;
   const event = { id: `evt_platform_${tag}`, type: "invoice.paid", livemode: false, data: { object: { id: invoiceId, customer } } } as Stripe.Event;
   await reconcileBilling(stripe, event); await reconcileBilling(stripe, event);
   const [state] = await db.select().from(tenants).where(eq(tenants.id, tenantA));
   assert.equal(state.manualOverride, true); assert.equal(state.subscriptionStatus, "complimentary"); assert.equal(state.paidThrough, null); assert.equal(state.providerStatus, "active"); assert.equal(effectivePlan(state).id, "pro");
   const detail = await owner.request<{ payments: { items: Array<{ invoiceId: string }> } }>(`/api/platform/accounts/${tenantA}`); assert.equal(detail.data.payments.items.filter((p) => p.invoiceId === invoiceId).length, 1);
-  const ledger = await db.select().from(platformRevenue); assert.equal(ledger.filter((r) => r.amountCents === 5900).length >= 1, true);
-  const refund = { id: `evt_platform_refund_${tag}`, type: "charge.refunded", livemode: false, data: { object: { id: chargeId, customer, amount_refunded: 7000 } } } as Stripe.Event;
+  const ledger = await db.select().from(platformRevenue); assert.equal(ledger.filter((r) => r.amountCents === 7900).length >= 1, true);
+  const refund = { id: `evt_platform_refund_${tag}`, type: "charge.refunded", livemode: false, data: { object: { id: chargeId, customer, amount_refunded: 8900 } } } as Stripe.Event;
   await reconcileBilling(stripe, refund);
-  const [invoice] = await withTenantScope({ tenantId: tenantA }, () => db.select().from(subscriptionInvoices).where(eq(subscriptionInvoices.invoiceId, invoiceId))); assert.equal(invoice.refundedCents, 5900);
-  const [revenue] = await db.select().from(platformRevenue).where(eq(platformRevenue.invoiceKeyHash, sha256(invoiceId))); assert.equal(revenue.refundedCents, 5900);
+  const [invoice] = await withTenantScope({ tenantId: tenantA }, () => db.select().from(subscriptionInvoices).where(eq(subscriptionInvoices.invoiceId, invoiceId))); assert.equal(invoice.refundedCents, 7900);
+  const [revenue] = await db.select().from(platformRevenue).where(eq(platformRevenue.invoiceKeyHash, sha256(invoiceId))); assert.equal(revenue.refundedCents, 7900);
   const deletion = await owner.request(`/api/platform/accounts/${tenantA}/action`, { method: "POST", body: JSON.stringify({ action: "delete", reason, confirmation: `DELETE ${state.slug}` }) }); assert.equal(deletion.status, 409);
 });
 
@@ -234,7 +234,7 @@ test("Signed refunds can update anonymized revenue after account erasure", async
   const oldPrice = process.env.STRIPE_PRICE_PRO; process.env.STRIPE_PRICE_PRO = price;
   try {
     await db.update(tenants).set({ stripeCustomerId: customer, stripeSubscriptionId: subscription, providerStatus: "canceled", billingStatus: "canceled" }).where(eq(tenants.id, account.id));
-    const invoice = { id: invoiceId, subscription, customer, status: "paid", paid_out_of_band: false, currency: "usd", amount_paid: 5900, livemode: false, created: Math.floor(Date.now()/1000), lines: { has_more: false, data: [{ type: "subscription", quantity: 1, proration: false, price: { id: price, unit_amount: 5900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, period: { end: Math.floor(Date.now()/1000)+2592000 } }] }, charge: { id: chargeId, invoice: invoiceId, customer, status: "succeeded", captured: true, amount_captured: 5900, amount_refunded: 0, currency: "usd", livemode: false, disputed: false } };
+    const invoice = { id: invoiceId, subscription, customer, status: "paid", paid_out_of_band: false, currency: "usd", amount_paid: 7900, livemode: false, created: Math.floor(Date.now()/1000), lines: { has_more: false, data: [{ type: "subscription", quantity: 1, proration: false, price: { id: price, unit_amount: 7900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, period: { end: Math.floor(Date.now()/1000)+2592000 } }] }, charge: { id: chargeId, invoice: invoiceId, customer, status: "succeeded", captured: true, amount_captured: 7900, amount_refunded: 0, currency: "usd", livemode: false, disputed: false } };
     const stripe = { invoices: { retrieve: async () => invoice }, subscriptions: { list: async () => ({ has_more: false, data: [] }) } } as unknown as Stripe;
     await reconcileBilling(stripe, { id: `evt_erased_paid_${tag}`, type: "invoice.paid", livemode: false, data: { object: { id: invoiceId, customer } } } as Stripe.Event);
     const [tenant] = await db.select().from(tenants).where(eq(tenants.id, account.id));

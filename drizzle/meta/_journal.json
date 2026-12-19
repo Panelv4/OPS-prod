@@ -134,6 +134,20 @@
       "when": 1797611400000,
       "tag": "0018_support_tickets",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797659843200,
+      "tag": "0019_global_pricing",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797662941006,
+      "tag": "0020_pricing_grants",
+      "breakpoints": true
     }
   ]
 }

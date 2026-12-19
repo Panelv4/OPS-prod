@@ -12,6 +12,7 @@ import { ApiError, handleApiError, requireAuth } from "@/lib/auth";
 import { toCents } from "@/lib/finance";
 import { generateSecureToken, sanitizeText } from "@/lib/security";
 import { createNotification, recordAuditLog } from "@/lib/audit";
+import { checkCapacity, INACTIVE_PROJECT_STATUSES } from "@/lib/entitlements";
 
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
@@ -206,6 +207,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
         return NextResponse.json({ entry }, { status: 201 });
       }
       if (body.action === "create_project") {
+        if (body.status !== "completed") await checkCapacity(tx, tId, "project");
         const code = `PRJ-${generateSecureToken(2).toUpperCase()}`;
         const [proj] = await tx
           .insert(projects)
@@ -389,11 +391,29 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
     };
     if (body.status) updates.status = body.status;
 
-    const [updated] = await db
-      .update(projects)
-      .set(updates)
-      .where(and(eq(projects.id, body.id), eq(projects.tenantId, tId)))
-      .returning();
+    const updated = await db.transaction(async (tx) => {
+      if (body.status && body.status !== "completed") {
+        const [current] = await tx
+          .select({ status: projects.status })
+          .from(projects)
+          .where(and(eq(projects.id, body.id), eq(projects.tenantId, tId)));
+        // Capacity is only consumed when a project becomes (or stays) active:
+        // reactivating an inactive project checks the active-project quota,
+        // while moving between inactive statuses never does.
+        if (
+          current &&
+          INACTIVE_PROJECT_STATUSES.includes(current.status) &&
+          !INACTIVE_PROJECT_STATUSES.includes(body.status)
+        )
+          await checkCapacity(tx, tId, "project");
+      }
+      const [row] = await tx
+        .update(projects)
+        .set(updates)
+        .where(and(eq(projects.id, body.id), eq(projects.tenantId, tId)))
+        .returning();
+      return row;
+    });
     if (!updated) throw new ApiError(404, "Project not found in workspace.");
     return NextResponse.json({ project: updated });
   } catch (err) {

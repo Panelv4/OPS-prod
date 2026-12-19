@@ -3,7 +3,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { AlertTriangle, Megaphone } from "lucide-react";
 import { DEFAULT_PLANS, type PlanDefinition } from "@/lib/plans";
 
-type PublicSettings = { registrationEnabled: boolean; maintenanceMode: boolean; announcementEnabled: boolean; announcement: string; trialDays: number; plans: PlanDefinition[] };
+type PublicSettings = { registrationEnabled: boolean; maintenanceMode: boolean; announcementEnabled: boolean; announcement: string; trialDays: number; defaultPlan?: string; plans: PlanDefinition[] };
 const fallback: PublicSettings = { registrationEnabled: true, maintenanceMode: false, announcementEnabled: false, announcement: "", trialDays: 14, plans: DEFAULT_PLANS };
 const Context = createContext<PublicSettings>(fallback);
 export function PublicPlatformProvider({ children }: { children: React.ReactNode }) {

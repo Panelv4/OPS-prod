@@ -1,15 +1,12 @@
 import { withRequestScope } from "@/db/tenant-context";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, count, desc, eq, sum } from "drizzle-orm";
+import { and, count, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import {
   billingEvents,
-  documentVersions,
   subscriptionInvoices,
   upiPaymentClaims,
-  workflows,
-  workspaceMembers,
 } from "@/db/schema";
 import { handleApiError, requireAuth } from "@/lib/auth";
 import { effectivePlan, effectiveSubscriptionStatus } from "@/lib/plans";
@@ -17,23 +14,13 @@ import { getPlatformCatalog } from "@/lib/platform-settings";
 import { hostedBilling } from "@/lib/billing";
 import { ApiError, readJson } from "@/lib/http";
 import { UPI_PAID_PLANS, upiConfig, upiPriceInr } from "@/lib/upi";
+import { tenantUsage } from "@/lib/entitlements";
+import { detectCountry } from "@/lib/pricing/geo";
 export const GET = withRequestScope(async function GET(request: Request) {
   try {
     const ctx = await requireAuth(request, "workspace:billing");
     const t = ctx.tenantId;
-    const [[seats], [wf], [docs], history, invoices, claims] = await Promise.all([
-      db
-        .select({ used: count() })
-        .from(workspaceMembers)
-        .where(eq(workspaceMembers.tenantId, t)),
-      db
-        .select({ used: count() })
-        .from(workflows)
-        .where(eq(workflows.tenantId, t)),
-      db
-        .select({ used: sum(documentVersions.sizeBytes) })
-        .from(documentVersions)
-        .where(eq(documentVersions.tenantId, t)),
+    const [history, invoices, claims] = await Promise.all([
       db
         .select()
         .from(billingEvents)
@@ -60,6 +47,7 @@ export const GET = withRequestScope(async function GET(request: Request) {
         .limit(10),
     ]);
     const plan = effectivePlan(ctx.tenant);
+    const usage = await tenantUsage(db, t);
     const catalog = await getPlatformCatalog();
     const upiCfg = upiConfig();
     const upi = upiCfg
@@ -88,16 +76,15 @@ export const GET = withRequestScope(async function GET(request: Request) {
       upi,
       claims,
       hasCustomer: Boolean(ctx.tenant.stripeCustomerId),
-      usage: {
-        seatsUsed: seats.used,
-        seatsLimit: plan.maxUsers,
-        workflowsUsed: wf.used,
-        workflowsLimit: plan.maxWorkflows,
-        storageBytesUsed: Number(docs.used || 0),
-        storageLimit: plan.storageLimit,
-        aiTokensUsed: ctx.tenant.aiTokensUsed,
-        aiTokensLimit: plan.aiTokenLimit,
-        apiCallsCount: ctx.tenant.apiCallsCount,
+      usage,
+      trialEndsAt: ctx.tenant.trialEndsAt,
+      agreement: {
+        billingCurrency: ctx.tenant.billingCurrency,
+        billingCountry: ctx.tenant.billingCountry,
+        agreedPriceMinor: ctx.tenant.agreedPriceMinor,
+        exchangeRateUsed: ctx.tenant.exchangeRateUsed ? Number(ctx.tenant.exchangeRateUsed) : null,
+        exchangeRateAt: ctx.tenant.exchangeRateAt,
+        pricingVersion: ctx.tenant.pricingVersion,
       },
       history,
       invoices,
@@ -185,6 +172,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
         ctx.tenantId,
         body.action,
         body.action === "checkout" ? body.plan : undefined,
+        detectCountry(request),
       ),
     });
   } catch (err) {

@@ -1,9 +1,12 @@
 import { and, asc, desc, eq, gte, ilike, inArray, lte, lt, or, sql, type SQL } from "drizzle-orm";
 import { db, type Database } from "@/db";
-import { platformAuditLogs, platformPlans, platformRevenue, supportTickets, tenants, users } from "@/db/schema";
+import { exchangeRates, platformAuditLogs, platformPlans, platformRevenue, pricingOverrides, supportTickets, tenants, users } from "@/db/schema";
 import { ApiError } from "./http";
 import { paginationMeta } from "./pagination";
 import { effectivePlan, effectiveSubscriptionStatus, type SubscriptionFields } from "./plans";
+import { getPlatformCatalog, getPlatformSettings } from "./platform-settings";
+import { BUILTIN_FALLBACK_RATES } from "./pricing/exchange-rates";
+import { COUNTRY_CURRENCY, COUNTRY_REGIONS } from "./pricing/config";
 
 export const statusSql = sql<string>`public.opspilot_account_status(${tenants.platformSuspended},${tenants.subscriptionStatus},${tenants.plan},${tenants.paidThrough},${tenants.trialEndsAt},now() at time zone 'UTC')`;
 
@@ -69,6 +72,8 @@ const accountFields = {
   trialEndsAt: tenants.trialEndsAt, subscriptionDurationDays: tenants.subscriptionDurationDays, renewalMode: tenants.renewalMode,
   priceOverrideCents: tenants.priceOverrideCents, providerStatus: tenants.providerStatus, providerPlan: tenants.providerPlan,
   providerPaidThrough: tenants.providerPaidThrough, stripeCustomerId: tenants.stripeCustomerId, stripeSubscriptionId: tenants.stripeSubscriptionId,
+  billingCurrency: tenants.billingCurrency, billingCountry: tenants.billingCountry, agreedPriceMinor: tenants.agreedPriceMinor,
+  exchangeRateUsed: tenants.exchangeRateUsed, exchangeRateAt: tenants.exchangeRateAt, pricingVersion: tenants.pricingVersion,
   platformSuspended: tenants.platformSuspended, suspendedAt: tenants.suspendedAt, suspensionReason: tenants.suspensionReason,
   lifecycleStatus: tenants.lifecycleStatus, legalHold: tenants.legalHold, createdAt: tenants.createdAt, updatedAt: tenants.updatedAt,
   primaryOwnerUserId: tenants.primaryOwnerUserId, ownerName: users.fullName, ownerEmail: users.email, ownerLastLoginAt: users.lastLoginAt,
@@ -232,4 +237,41 @@ export async function usageAnalytics(params: URLSearchParams, hash: string) {
   const { from, to } = dateRange(params);
   const [usage, activity] = await Promise.all([platformData(hash, "usage"), platformData(hash, "activity_summary", { from, to, limit: 100 })]);
   return { usage, activity };
+}
+
+
+/** Global pricing administration view: prices, overrides, rates, rounding. */
+export async function pricingOverview() {
+  const [settings, catalog, overrides, rates] = await Promise.all([
+    getPlatformSettings(),
+    getPlatformCatalog(),
+    db.select().from(pricingOverrides),
+    db.select().from(exchangeRates),
+  ]);
+  return {
+    plans: catalog.map((p) => ({
+      id: p.id,
+      name: p.name,
+      active: p.active,
+      usdCents: p.usdCents,
+      inrRupees: p.inrRupees,
+      durationDays: p.durationDays,
+      limits: {
+        maxUsers: p.maxUsers,
+        maxClients: p.maxClients,
+        maxActiveProjects: p.maxActiveProjects,
+        maxWorkflows: p.maxWorkflows,
+        aiOpsPerMonth: p.aiOpsPerMonth,
+        automationExecsPerMonth: p.automationExecsPerMonth,
+        storageLimit: p.storageLimit,
+      },
+    })),
+    overrides,
+    rates: rates.map((r) => ({ currency: r.currency, rate: Number(r.rate), fetchedAt: r.fetchedAt, source: r.source })),
+    roundingRules: settings.roundingRules,
+    pricingVersion: settings.pricingVersion,
+    fallback: { source: "builtin-fallback", currencies: Object.keys(BUILTIN_FALLBACK_RATES).length },
+    countries: COUNTRY_CURRENCY,
+    regions: COUNTRY_REGIONS,
+  };
 }

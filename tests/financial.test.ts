@@ -42,6 +42,19 @@ async function assertSession(client: TestClient, email: string) {
   assert.ok(res.data.permissions.includes("dashboard:view"));
 }
 
+/** Free is spec'd at 1 seat (drizzle/0019); multi-member fixtures run as business. */
+async function upgradeFixtureWorkspace(email: string) {
+  const res = await pool.query(
+    `update tenants set plan='business', subscription_status='active',
+ plan_entitlements = null, paid_through = now() + interval '30 days'
+     where id in (select s.active_tenant_id from sessions s
+                  join users u on u.id = s.user_id
+                  where u.email = $1 and s.active_tenant_id is not null)`,
+    [email],
+  );
+  assert.ok((res.rowCount ?? 0) >= 1, `fixture workspace for ${email} upgraded`);
+}
+
 async function registerOwner(
   client: TestClient,
   email: string,
@@ -60,6 +73,7 @@ async function registerOwner(
   });
   assert.equal(res.status, 201);
   await assertSession(client, email);
+  await upgradeFixtureWorkspace(email);
 }
 
 async function inTenant<T>(work: () => Promise<T>): Promise<T> {

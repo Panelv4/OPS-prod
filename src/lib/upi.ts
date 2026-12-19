@@ -30,13 +30,20 @@ export function upiConfig(): UpiConfig | null {
   };
 }
 
-/** Exact INR amount to pay for a plan, or null when it cannot be priced. */
+/**
+ * Exact INR amount to pay for a plan, or null when it cannot be priced.
+ * Priority: operational env override → explicit configured INR price
+ * (platform_plans.inr_price / plans.json inrRupees — deliberate India pricing,
+ * never USD-converted) → legacy conversion fallback only when no INR is configured.
+ */
 export function upiPriceInr(
   cfg: UpiConfig,
-  plan: { id: string; usdCents: number },
+  plan: { id: string; usdCents: number; inrRupees?: number },
 ): number | null {
   const override = cfg.overrides[plan.id as UpiPaidPlan];
   if (override) return override;
+  if (typeof plan.inrRupees === "number" && plan.inrRupees > 0)
+    return Math.round(plan.inrRupees);
   const derived = Math.round((plan.usdCents / 100) * cfg.perUsdInr);
   return derived > 0 ? derived : null;
 }

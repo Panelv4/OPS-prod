@@ -1,7 +1,7 @@
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Database } from "@/db";
-import { platformAdmins, platformPlans, platformSessions, platformSettings, sessions, supportTickets, tenants, users, workspaceMembers, type PlanTier, type SubscriptionStatus } from "@/db/schema";
+import { platformAdmins, platformPlans, platformSessions, platformSettings, pricingOverrides, sessions, supportTickets, tenants, upiPaymentClaims, users, workspaceMembers, type PlanTier, type SubscriptionStatus } from "@/db/schema";
 import { ApiError } from "./http";
 import { enqueueMail } from "./mail";
 import { getClientIp, hashPassword, sanitizeText } from "./security";
@@ -9,6 +9,8 @@ import { platformAudit, platformPassword } from "./platform-auth";
 import { getPlatformCatalog, getPlatformSettings } from "./platform-settings";
 import { effectiveSubscriptionStatus, planSnapshot, PLATFORM_MODULES } from "./plans";
 import { cancelProviderSubscription } from "./billing";
+import { upiConfig, upiPriceInr } from "./upi";
+import { loadExchangeRates } from "./pricing/exchange-rates";
 
 export const reasonSchema = z.string().trim().min(8, "Provide a reason of at least 8 characters.").max(500);
 const planSchema = z.enum(["community", "starter", "pro", "business", "custom"]);
@@ -74,6 +76,24 @@ export async function reviewUpiClaim(
 ) {
   if (!Number.isSafeInteger(id) || id < 1)
     throw new ApiError(400, "Invalid payment claim.");
+  if (body.status === "verified") {
+    // Validate the claimed amount against the currently configured INR price
+    // before activation (the claim itself was priced server-side at submit time).
+    const [claim] = await db
+      .select()
+      .from(upiPaymentClaims)
+      .where(eq(upiPaymentClaims.id, id));
+    if (claim) {
+      const cfg = upiConfig();
+      const definition = (await getPlatformCatalog()).find((p) => p.id === claim.plan);
+      const expected = cfg && definition ? upiPriceInr(cfg, definition) : null;
+      if (expected && claim.amountInr !== expected)
+        throw new ApiError(
+          409,
+          `Claimed amount ${claim.amountInr} INR does not match the configured price ${expected} INR for that plan.`,
+        );
+    }
+  }
   return db.transaction(async (tx) => {
     const result = await tx.execute<{ data: UpiReviewResult }>(
       sql`select public.opspilot_platform_review_upi_claim(${hash},${id},${body.status},${body.reason ?? null},${actor.fullName}) as data`,
@@ -199,7 +219,7 @@ export async function respondSupportTicket(
 }
 
 function safeAccount(tenant: typeof tenants.$inferSelect): Record<string, unknown> {
-  return { id: tenant.id, name: tenant.name, slug: tenant.slug, industry: tenant.industry, currency: tenant.currency, jurisdiction: tenant.jurisdiction, address: tenant.address, website: tenant.website, taxId: tenant.taxId, primaryOwnerUserId: tenant.primaryOwnerUserId, plan: tenant.plan, subscriptionStatus: effectiveSubscriptionStatus(tenant), paidThrough: tenant.paidThrough, subscriptionStartedAt: tenant.subscriptionStartedAt, trialEndsAt: tenant.trialEndsAt, durationDays: tenant.subscriptionDurationDays, renewalMode: tenant.renewalMode, priceOverrideCents: tenant.priceOverrideCents, manualOverride: tenant.manualOverride, planEntitlements: tenant.planEntitlements, providerStatus: tenant.providerStatus, providerPlan: tenant.providerPlan, providerPaidThrough: tenant.providerPaidThrough, platformSuspended: tenant.platformSuspended, suspendedAt: tenant.suspendedAt, suspensionReason: tenant.suspensionReason };
+  return { id: tenant.id, name: tenant.name, slug: tenant.slug, industry: tenant.industry, currency: tenant.currency, jurisdiction: tenant.jurisdiction, billingCurrency: tenant.billingCurrency, billingCountry: tenant.billingCountry, agreedPriceMinor: tenant.agreedPriceMinor, exchangeRateUsed: tenant.exchangeRateUsed ? Number(tenant.exchangeRateUsed) : null, exchangeRateAt: tenant.exchangeRateAt, pricingVersion: tenant.pricingVersion, address: tenant.address, website: tenant.website, taxId: tenant.taxId, primaryOwnerUserId: tenant.primaryOwnerUserId, plan: tenant.plan, subscriptionStatus: effectiveSubscriptionStatus(tenant), paidThrough: tenant.paidThrough, subscriptionStartedAt: tenant.subscriptionStartedAt, trialEndsAt: tenant.trialEndsAt, durationDays: tenant.subscriptionDurationDays, renewalMode: tenant.renewalMode, priceOverrideCents: tenant.priceOverrideCents, manualOverride: tenant.manualOverride, planEntitlements: tenant.planEntitlements, providerStatus: tenant.providerStatus, providerPlan: tenant.providerPlan, providerPaidThrough: tenant.providerPaidThrough, platformSuspended: tenant.platformSuspended, suspendedAt: tenant.suspendedAt, suspensionReason: tenant.suspensionReason };
 }
 
 export type PlatformActor = Pick<typeof platformAdmins.$inferSelect, "id" | "email" | "fullName" | "role">;
@@ -281,6 +301,18 @@ export async function changeSubscription(id: number, body: z.infer<typeof subscr
       if (status === "active" && !expiresAt) throw new ApiError(400, "Active subscriptions require an expiration date or duration.");
       if (body.priceOverrideCents !== undefined && status === "complimentary" && body.priceOverrideCents !== 0 && body.priceOverrideCents !== null) throw new ApiError(400, "Complimentary access cannot have a payment price.");
       Object.assign(patch, { plan, subscriptionStatus: status, subscriptionStartedAt: startedAt, paidThrough: expiresAt, trialEndsAt: status === "trial" ? expiresAt : null, subscriptionDurationDays: duration, renewalMode: body.renewalMode ?? (status === "free" || status === "cancelled" || status === "complimentary" ? "none" : "manual"), priceOverrideCents: status === "complimentary" ? 0 : body.priceOverrideCents === undefined ? tenant.priceOverrideCents : body.priceOverrideCents, manualOverride: true, subscriptionSource: "manual", billingStatus: status === "active" || status === "complimentary" ? "active" : status === "trial" ? "trialing" : status === "past_due" ? "past_due" : status === "cancelled" ? "canceled" : "inactive", planEntitlements: planSnapshot(definition), aiTokenLimit: definition.aiTokenLimit });
+      if (status !== "free" && status !== "cancelled" && plan !== "community") {
+        // Lock agreed terms at activation (India → configured INR, elsewhere → USD base).
+        const billingCurrency = tenant.jurisdiction === "IN" ? "INR" : "USD";
+        Object.assign(patch, {
+          billingCurrency,
+          billingCountry: tenant.jurisdiction,
+          agreedPriceMinor: billingCurrency === "INR" ? definition.inrRupees * 100 : definition.usdCents,
+          exchangeRateUsed: null,
+          exchangeRateAt: null,
+          pricingVersion: settings.pricingVersion,
+        });
+      }
     }
     if (body.action !== "release_override" && body.action !== "cancel" && body.action !== "extend") {
       if (patch.subscriptionStatus === "complimentary") patch.priceOverrideCents = 0;
@@ -321,7 +353,8 @@ export async function accountAction(id: number, body: z.infer<typeof accountActi
   });
 }
 
-export const settingsPatchSchema = z.object({ reason: reasonSchema, registrationEnabled: z.boolean().optional(), maintenanceMode: z.boolean().optional(), announcementEnabled: z.boolean().optional(), announcement: z.string().trim().max(1000).optional(), trialDays: z.number().int().min(0).max(365).optional(), defaultPlan: planSchema.optional() }).strict();
+const roundingRuleSchema = z.object({ mode: z.enum(["nearest", "charm9", "ceil", "none"]), step: z.number().int().min(1).max(1000).optional() }).strict();
+export const settingsPatchSchema = z.object({ reason: reasonSchema, registrationEnabled: z.boolean().optional(), maintenanceMode: z.boolean().optional(), announcementEnabled: z.boolean().optional(), announcement: z.string().trim().max(1000).optional(), trialDays: z.number().int().min(0).max(365).optional(), defaultPlan: planSchema.optional(), roundingRules: z.record(z.string().regex(/^[A-Z]{3}$/), roundingRuleSchema).optional(), pricingVersion: z.number().int().min(1).max(1_000_000).optional() }).strict();
 export async function updateSettings(body: z.infer<typeof settingsPatchSchema>, actor: PlatformActor, request: Request) {
   return db.transaction(async (tx) => {
     const [before] = await tx.select().from(platformSettings).where(eq(platformSettings.id, 1)).for("update");
@@ -340,7 +373,7 @@ export async function updateSettings(body: z.infer<typeof settingsPatchSchema>, 
   });
 }
 
-export const planPatchSchema = z.object({ reason: reasonSchema, name: z.string().trim().min(2).max(80).optional(), usdCents: z.number().int().min(0).max(100_000_000).optional(), durationDays: z.number().int().min(1).max(3650).optional(), maxUsers: z.number().int().min(1).max(100000).optional(), maxWorkflows: z.number().int().min(0).max(100000).optional(), aiTokenLimit: z.number().int().min(0).max(1000000000).optional(), storageLimit: z.number().int().min(0).max(1099511627776).optional(), features: z.array(z.string().trim().min(1).max(200)).max(30).optional(), enabledModules: z.array(z.enum(PLATFORM_MODULES)).max(12).optional(), active: z.boolean().optional() }).strict();
+export const planPatchSchema = z.object({ reason: reasonSchema, name: z.string().trim().min(2).max(80).optional(), usdCents: z.number().int().min(0).max(100_000_000).optional(), inrRupees: z.number().int().min(0).max(10_000_000).optional(), durationDays: z.number().int().min(1).max(3650).optional(), maxUsers: z.number().int().min(1).max(100000).optional(), maxClients: z.number().int().min(0).max(1000000).optional(), maxActiveProjects: z.number().int().min(0).max(1000000).optional(), maxWorkflows: z.number().int().min(0).max(100000).optional(), aiTokenLimit: z.number().int().min(0).max(1000000000).optional(), aiOpsPerMonth: z.number().int().min(0).max(1000000).optional(), automationExecsPerMonth: z.number().int().min(0).max(10000000).optional(), storageLimit: z.number().int().min(0).max(1099511627776).optional(), features: z.array(z.string().trim().min(1).max(200)).max(30).optional(), enabledModules: z.array(z.enum(PLATFORM_MODULES)).max(12).optional(), active: z.boolean().optional() }).strict();
 export async function updatePlan(id: PlanTier, body: z.infer<typeof planPatchSchema>, actor: PlatformActor, request: Request) {
   return db.transaction(async (tx) => {
     const [before] = await tx.select().from(platformPlans).where(eq(platformPlans.id, id)).for("update");
@@ -349,8 +382,18 @@ export async function updatePlan(id: PlanTier, body: z.infer<typeof planPatchSch
     const [settings] = await tx.select().from(platformSettings).where(eq(platformSettings.id, 1));
     if (settings?.defaultPlan === id && body.active === false) throw new ApiError(409, "Change the default registration plan before deactivating it.");
     if (settings?.defaultPlan === id && body.usdCents !== undefined && body.usdCents > 0 && settings.trialDays < 1) throw new ApiError(400, "Set trial days before making the default registration plan paid.");
-    const { reason, ...values } = body;
+    const { reason, inrRupees, ...rest } = body;
+    // Wire field inrRupees maps onto the platform_plans.inr_price column.
+    const values = {
+      ...rest,
+      ...(inrRupees !== undefined ? { inrPrice: inrRupees } : {}),
+    };
     const [after] = await tx.update(platformPlans).set({ ...values, updatedAt: new Date() }).where(eq(platformPlans.id, id)).returning();
+    if ((body.usdCents !== undefined && body.usdCents !== before.usdCents) || (inrRupees !== undefined && inrRupees !== before.inrPrice)) {
+      // Price edits bump the pricing version so new agreements record which
+      // configuration they were priced under; existing agreements stay locked.
+      await tx.update(platformSettings).set({ pricingVersion: sql`${platformSettings.pricingVersion} + 1`, updatedAt: new Date(), updatedByAdminId: actor.id }).where(eq(platformSettings.id, 1));
+    }
     await platformAudit(tx, { admin: actor, action: "settings.plan_updated", before: { ...before }, after: { ...after }, reason, ipAddress: getClientIp(request) });
     return after;
   });
@@ -381,5 +424,107 @@ export async function setPlatformAdmin(id: number, body: { active: boolean; reas
     if (!body.active) await tx.delete(platformSessions).where(eq(platformSessions.adminId, id));
     await platformAudit(tx, { admin: actor, action: body.active ? "admin.reactivated" : "admin.revoked", before: { id: admin.id, active: admin.active }, after: { id: admin.id, active: body.active }, reason: body.reason, ipAddress: getClientIp(request) });
     return { id: admin.id, active: body.active };
+  });
+}
+
+
+// ---------------------------------------------------------------------------
+// Global pricing administration: country/region overrides, rate refresh.
+// ---------------------------------------------------------------------------
+
+export const pricingOverrideSchema = z
+  .object({
+    reason: reasonSchema,
+    scopeType: z.enum(["country", "region"]),
+    scopeValue: z.string().trim().regex(/^[A-Za-z]{2,16}$/, "Use a 2-16 character ISO country or region code."),
+    planId: planSchema,
+    currency: z.string().trim().regex(/^[A-Za-z]{3}$/, "Use a 3-letter ISO 4217 currency code."),
+    amountMinor: z.number().int().min(0).max(100_000_000),
+    active: z.boolean().default(true),
+  })
+  .strict();
+
+export async function upsertPricingOverride(
+  body: z.infer<typeof pricingOverrideSchema>,
+  actor: PlatformActor,
+  request: Request,
+) {
+  if (body.planId === "custom") throw new ApiError(400, "Overrides apply to purchasable plans only.");
+  const scopeValue = body.scopeValue.toUpperCase();
+  const currency = body.currency.toUpperCase();
+  return db.transaction(async (tx) => {
+    const [before] = await tx
+      .select()
+      .from(pricingOverrides)
+      .where(
+        and(
+          eq(pricingOverrides.scopeType, body.scopeType),
+          eq(pricingOverrides.scopeValue, scopeValue),
+          eq(pricingOverrides.planId, body.planId),
+        ),
+      );
+    const [after] = await tx
+      .insert(pricingOverrides)
+      .values({
+        scopeType: body.scopeType,
+        scopeValue,
+        planId: body.planId,
+        currency,
+        amountMinor: body.amountMinor,
+        active: body.active,
+      })
+      .onConflictDoUpdate({
+        target: [pricingOverrides.scopeType, pricingOverrides.scopeValue, pricingOverrides.planId],
+        set: { currency, amountMinor: body.amountMinor, active: body.active, updatedAt: new Date() },
+      })
+      .returning();
+    await platformAudit(tx, {
+      admin: actor,
+      action: before ? "pricing.override_updated" : "pricing.override_created",
+      before: before ?? null,
+      after,
+      reason: body.reason,
+      ipAddress: getClientIp(request),
+    });
+    return after;
+  });
+}
+
+export async function deletePricingOverride(id: number, body: { reason: string }, actor: PlatformActor, request: Request) {
+  if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, "Invalid override.");
+  return db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(pricingOverrides).where(eq(pricingOverrides.id, id));
+    if (!existing) throw new ApiError(404, "Override not found.");
+    await tx.delete(pricingOverrides).where(eq(pricingOverrides.id, id));
+    await platformAudit(tx, {
+      admin: actor,
+      action: "pricing.override_deleted",
+      before: existing,
+      after: null,
+      reason: body.reason,
+      ipAddress: getClientIp(request),
+    });
+    return { deleted: true };
+  });
+}
+
+export async function refreshExchangeRates(actor: PlatformActor, request: Request) {
+  const snapshot = await loadExchangeRates({ forceRefresh: true });
+  return db.transaction(async (tx) => {
+    await platformAudit(tx, {
+      admin: actor,
+      action: "pricing.rates_refreshed",
+      before: null,
+      after: { provider: snapshot.provider, stale: snapshot.stale, currencies: Object.keys(snapshot.rates).length },
+      reason: "Manual exchange-rate refresh",
+      ipAddress: getClientIp(request),
+    });
+    return {
+      provider: snapshot.provider,
+      source: snapshot.source,
+      fetchedAt: snapshot.fetchedAt.toISOString(),
+      stale: snapshot.stale,
+      currencies: Object.keys(snapshot.rates).length,
+    };
   });
 }

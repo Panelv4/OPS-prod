@@ -8,6 +8,19 @@ import { assertPrivateFixture, fixtureCode } from "./fixture-mail";
 import { makeClient, type TestClient } from "./http-client";
 
 const tag = randomUUID();
+
+/** Free is spec'd at 1 seat (drizzle/0019); multi-member fixtures run as business. */
+async function upgradeFixtureWorkspace(email: string) {
+  const res = await pool.query(
+    `update tenants set plan='business', subscription_status='active',
+ plan_entitlements = null, paid_through = now() + interval '30 days'
+     where id in (select s.active_tenant_id from sessions s
+                  join users u on u.id = s.user_id
+                  where u.email = $1 and s.active_tenant_id is not null)`,
+    [email],
+  );
+  assert.ok((res.rowCount ?? 0) >= 1, `fixture workspace for ${email} upgraded`);
+}
 const short = tag.slice(0, 8);
 const owner = makeClient();
 const manager = makeClient();
@@ -170,6 +183,7 @@ before(async () => {
   });
   assert.equal(registered.status, 201);
   await assertSession(owner, ownerEmail);
+  await upgradeFixtureWorkspace(ownerEmail);
 
   const invitation = await owner.request("/api/workspace/members", {
     method: "POST",
