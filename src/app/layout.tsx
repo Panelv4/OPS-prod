@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { Analytics } from "@vercel/analytics/next";
 import "@fontsource-variable/plus-jakarta-sans";
 import "@fontsource-variable/jetbrains-mono";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
@@ -18,6 +19,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <body>
         <ThemeProvider><PublicPlatformProvider><PricingProvider>{children}</PricingProvider></PublicPlatformProvider></ThemeProvider>
+        <Analytics />
       </body>
     </html>
   );
