@@ -40,6 +40,8 @@ GRANT UPDATE ON
 TO opspilot_runtime;
 GRANT DELETE ON invoice_items, customers, documents, leads, mail_jobs, notification_reads, rate_windows, sessions, tasks, workflows TO opspilot_runtime;
 GRANT SELECT, INSERT, UPDATE ON worker_heartbeats TO opspilot_runtime;
+-- Global pricing tables (0020): public localized pricing + admin overrides/rates.
+GRANT SELECT, INSERT, UPDATE, DELETE ON exchange_rates, pricing_overrides TO opspilot_runtime;
 -- Global platform identities/settings are control-plane tables, never exposed by customer APIs.
 GRANT SELECT, INSERT, UPDATE ON platform_admins, platform_sessions, platform_settings, platform_plans TO opspilot_runtime;
 GRANT DELETE ON platform_sessions TO opspilot_runtime;
