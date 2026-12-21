@@ -178,7 +178,7 @@ export default function LandingPage() {
               </Link>
             </div>
             <p className="mt-4 text-xs text-slate-500 dark:text-slate-500">
-              Local preview · Use fictional data only · No live charges
+              14-day free trial on paid plans · Export your full ledger anytime
             </p>
             <Link
               href="/agency-workspace"
@@ -368,8 +368,9 @@ export default function LandingPage() {
             <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
               USD is our base currency; prices below are localized for your
               country. India is billed in INR, other regions show a converted
-              estimate with the billed currency disclosed. Start free; no live
-              charges.
+              estimate with the billed currency disclosed. Start free; paid
+              plans include a 14-day free trial, and your full ledger exports
+              anytime.
             </p>
           </div>
 
@@ -441,7 +442,7 @@ export default function LandingPage() {
                       : "border border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
                   }`}
                 >
-                  Start with Free
+                  {plan.id === "community" ? "Start Free" : "Start 14-Day Free Trial"}
                 </Link>
               </div>
             ))}
@@ -454,8 +455,8 @@ export default function LandingPage() {
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 sm:flex-row sm:px-6">
           <OpsPilotLogo size="sm" />
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            © {new Date().getFullYear()} OpsPilot. From client brief One
-            Operating System.
+            © {new Date().getFullYear()} OpsPilot. One operating system from
+            client brief to cash collected.
           </p>
           <div className="flex items-center gap-5 text-xs font-medium text-slate-600 dark:text-slate-400">
             <Link

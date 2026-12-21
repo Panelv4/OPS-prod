@@ -333,8 +333,8 @@ export default function SupportView() {
         <div className="mx-auto flex max-w-5xl flex-col items-center justify-between gap-4 px-4 sm:flex-row sm:px-6">
           <OpsPilotLogo size="sm" />
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            © {new Date().getFullYear()} OpsPilot. From client brief One Operating
-            System.
+            © {new Date().getFullYear()} OpsPilot. One operating system from
+            client brief to cash collected.
           </p>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-slate-600 dark:text-slate-400">
             <Link href="/" className="hover:text-slate-900 dark:hover:text-white">
