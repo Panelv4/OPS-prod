@@ -2,7 +2,7 @@
 
 OpsPilot is a multi-workspace operations platform for small service agencies: bring in a client, scope a project, log delivery time, issue an invoice, record a payment, and see what remains to collect. CRM, sales, cash tracking, projects, HR, inventory, procurement, documents, assistant and approved workflows share one permission-aware workspace.
 
-**Current state:** a production-readiness engineering candidate for local and synthetic-data evaluation. The active branch includes thirteen journaled PostgreSQL migrations, tenant/user row-level security, transactional financial replay protection, SQL-side reporting, permission-scoped privacy exports/lifecycle controls, and correlated operational telemetry with queue/pool/worker health. See the [release evidence and operating gates](PRODUCTION_READINESS.md).
+**Current state:** a production-readiness engineering candidate for local and synthetic-data evaluation. The active branch includes seventeen journaled PostgreSQL migrations, tenant/user row-level security, transactional financial replay protection, SQL-side reporting, permission-scoped privacy exports/lifecycle controls, and correlated operational telemetry with queue/pool/worker health. The separate [platform owner/admin panel](docs/PLATFORM_ADMIN.md) provides global account, subscription, verified-payment, usage and control-plane operations. The [Integration Engine](docs/INTEGRATION_ENGINE.md) maps signed commerce webhooks, API polling and CSV to native workspace records. See the [release evidence and operating gates](PRODUCTION_READINESS.md).
 
 Next.js 16 · React 19 · TypeScript · PostgreSQL 16 · Drizzle ORM · Tailwind CSS 4
 
@@ -14,10 +14,10 @@ _The authenticated workspace dashboard populated with fictional records. Cash fi
 
 ### Tenant isolation and application security
 
-- **Database-enforced isolation:** 33 tenant-owned tables use PostgreSQL row-level security (RLS), with per-user RLS on notification receipts. The only reviewed non-RLS `tenant_id` tables are the encrypted control-plane mail queue and migrator-only purge receipts.
+- **Database-enforced isolation:** 37 tenant-owned tables use PostgreSQL row-level security (RLS), with per-user RLS on notification receipts. The reviewed non-RLS customer `tenant_id` tables are the encrypted control-plane mail queue and migrator-only purge receipts; global platform audit retains attribution without a tenant FK.
 - **Least-privilege database roles:** separate migrator and `NOINHERIT NOBYPASSRLS` runtime logins, explicit table/column/function grants, no future-object default privileges, and append-only audit protections.
 - **Async-safe tenant scope:** request, worker and streaming-export scopes are bound before pool queues and rechecked inside transactions. Checked-out rollback handling rebinds reverted PostgreSQL GUCs instead of reusing stale tenant scope.
-- **Hardened authentication and authorization:** HttpOnly cookie sessions, CSRF checks, mailbox verification and recovery, single-use invitations, seven workspace roles with configurable permissions, document visibility controls, encrypted provider keys and upload validation.
+- **Hardened authentication and authorization:** HttpOnly cookie sessions, CSRF checks, password recovery, single-use invitations, seven workspace roles with configurable permissions, document visibility controls, encrypted provider keys and upload validation.
 - **Race-safe membership lifecycle:** session issuance serializes with suspension and ownership/account transitions so revoked memberships cannot retain a usable session.
 
 ### Financial and inventory integrity
@@ -49,6 +49,7 @@ _The authenticated workspace dashboard populated with fictional records. Cash fi
 - Persistent workflow checkpoints support approvals, delays, retries, due-workflow discovery and daily UTC sweeps across worker restarts.
 - The encrypted mail outbox rechecks account, membership, invitation, recipient and workspace lifecycle after claiming a job, and scrubs terminal payloads.
 - Signed Stripe **test-mode** events reconcile plan state, renewal, refund, arrears and cancellation; recording a customer invoice payment is a ledger operation, not card or bank settlement.
+- The Integration Engine queues signed custom/Shopify/WooCommerce webhooks and API/CSV imports into native CRM, inventory, sales and finance; tenant-scoped mappings, stock authority and retryable failures are documented separately.
 - A login-free `/demo` provides a tab-local fictional walkthrough without creating a database identity. Database-backed onboarding includes CRM CSV preview/confirm, first-run milestones and aggregate activation reporting.
 
 ### Observability, pool and worker health
@@ -63,14 +64,20 @@ _The authenticated workspace dashboard populated with fictional records. Cash fi
 
 | Gate                           | Current synthetic-fixture result                                                                                                                                                                              |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Native test suite              | **73/73 groups passed:** 29 core API/domain/security, 6 worker/provider, 8 RLS/ACL/pool, 10 financial integrity, 4 SQL reporting, 8 privacy lifecycle, 7 observability/health, and 1 durable `SIGKILL` replay |
-| Build and static checks        | Secret-free production build generated **47/47** pages; TypeScript, ESLint and Drizzle schema-drift checks passed                                                                                             |
-| Migration and role rehearsal   | **13** journal entries; migrations and explicit runtime grants applied twice to fresh test, seeded-demo and empty production-preview databases                                                                |
-| Isolation and lifecycle probes | **42** public tables and **34** RLS tables; restricted runtime ACLs, cross-tenant denial, concurrent revocation, export cleanup and purge receipt/erasure checks passed                                       |
-| Worker and preview smoke       | Seed/reseed remained idempotent; persistent/`--once` workers, stale/failure/stuck/recovery probes, pool deadlines, authenticated health and HTTP security-header/auth checks passed                           |
+| Native test suite              | **97/97 application groups passed:** 30 core API/domain/security, 6 worker/provider, 8 RLS/ACL/pool, 10 financial integrity, 4 SQL reporting, 8 privacy lifecycle, 7 observability/health, 1 durable `SIGKILL` replay, 13 platform-admin and 10 integration groups; 12 standalone TLS/branding checks also passed |
+| Build and static checks        | Secret-free production build generated **51/51** pages; TypeScript, ESLint (two unrelated outreach warnings) and Drizzle journal checks passed |
+| Migration and role rehearsal   | **17** journal entries; migrations 0014–0016 and explicit runtime grants applied to a disposable test database; integration 0016 reapplied idempotently twice |
+| Isolation and lifecycle probes | **52** public tables and **38** RLS tables; restricted runtime ACLs, cross-tenant denial, concurrent revocation, export cleanup, guarded platform deletion and audit immutability checks passed |
+| Worker and browser smoke       | Seed/reseed remained idempotent; worker/health probes passed. Chromium passed 7 groups, including workspace onboarding, platform administration and integration setup/CSV/native inventory/mobile flows |
 | Dependencies                   | `npm audit --omit=dev`: **0 vulnerabilities**; four moderate development-only Drizzle/esbuild advisories remain documented                                                                                    |
 
 These measurements come from disposable PostgreSQL 16 fixtures, not customer records. Exact commands, failure-injection coverage and evidence limits are recorded in the [RLS](docs/EVIDENCE_P0_01_RLS_2026-12-12.md), [financial integrity](docs/EVIDENCE_FINANCIAL_INTEGRITY_2026-12-12.md), [SQL reporting](docs/EVIDENCE_P0_06_REPORTING_2026-12-12.md), [privacy lifecycle](docs/EVIDENCE_P0_07_PRIVACY_LIFECYCLE_2026-12-12.md) and [observability/health](docs/EVIDENCE_P0_08_OBSERVABILITY_2026-12-12.md) reports. Remaining hosted infrastructure, external-provider, recovery, sustained-load, multi-replica telemetry aggregation and alerting/SLO work is tracked in the [engineering backlog](ENGINEERING_BACKLOG.md).
+
+## Vercel
+
+Vercel hosts the Next.js web app; the always-on mail/workflow/integration worker must run separately (for example from `Dockerfile` with `npm run worker`). For serverless-only integration processing, an optional bearer-protected scheduler endpoint is documented in the [Integration Engine guide](docs/INTEGRATION_ENGINE.md). The web app needs managed PostgreSQL with direct or session pooling, transactional SMTP, a generated `OPSPILOT_SECRET_KEY`, and `APP_ORIGIN` set to its canonical HTTPS origin. Keep `BILLING_MODE=off` unless a dedicated Stripe test setup is explicitly authorized. Apply migrations with a separate migrator role before starting the web/worker; do not put migrator credentials in Vercel. See [deployment documentation](docs/DEPLOYMENT.md) and the [environment template](.env.example).
+
+`vercel.json` uses Node 22 and installs from the checkout. If Vercel cannot link GitHub, a manual file deployment can supply the bootstrap script and config; it fetches the pinned public source revision only when no checkout is present. Connect GitHub in Vercel for automatic deployments from future commits.
 
 ## Run locally
 
@@ -86,7 +93,7 @@ The script creates an isolated database and private mail catcher, waits for web 
 
 ### Native development
 
-Requirements: Node.js **22–24**, npm and PostgreSQL **16**. Use a private SMTP catcher for mailbox flows.
+Requirements: Node.js **22.x** (the pinned CI, container and Vercel runtime), npm and PostgreSQL **16**. Use a private SMTP catcher for mailbox flows.
 
 1. Follow [environment setup](ENVIRONMENT_SETUP.md) to create separate migrator/runtime roles and configure the server-only environment.
 2. Install dependencies with `npm ci`.
@@ -126,7 +133,7 @@ Never point the fixture suite at a shared or real-data database.
 
 ## Try one fictional engagement
 
-Open `/demo` for the no-login walkthrough; reload to reset its sample task. To exercise the database-backed workflow, register a fictional owner using a private mail catcher, verify the mailbox, and start with an empty workspace:
+Open `/demo` for the no-login walkthrough; reload to reset its sample task. To exercise the database-backed workflow, register a fictional owner and start immediately with an empty workspace; signup does not send or require an email code:
 
 1. In CRM, preview and confirm a CSV with header `name,company,email` and a row such as `Ari Example,Cedar Studio,ari@example.test`.
 2. Create a project for Cedar Studio and log 30 minutes. Choose **Invoice this engagement**, add one service at 100 in the workspace currency with zero tax/discount, and issue it.
@@ -148,6 +155,8 @@ This engagement path is also covered by the [browser test](tests/browser.test.ts
 
 | Topic                                        | Starting points                                                                                                                                                                                                   |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Platform owner/admin control plane | [Setup, authorization, subscriptions and API](docs/PLATFORM_ADMIN.md) |
+| Integration Engine | [Setup, API, webhook and CSV contracts, security and evidence](docs/INTEGRATION_ENGINE.md); [audit and plan](docs/INTEGRATION_ENGINE_PLAN.md) |
 | Product capabilities and provider boundaries | [Feature matrix](FEATURE_MATRIX.md), [API conventions](docs/API.md)                                                                                                                                               |
 | Engineering history and prioritized work     | [Changelog](CHANGELOG.md), [engineering backlog](ENGINEERING_BACKLOG.md), [task ledger](TASKS.md), [implementation roadmap](IMPLEMENTATION_ROADMAP.md)                                                            |
 | Security and release evidence                | [Security register](SECURITY_AUDIT.md), [security controls](docs/SECURITY.md), [release readiness](PRODUCTION_READINESS.md)                                                                                       |

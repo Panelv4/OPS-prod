@@ -1,0 +1,23 @@
+{
+  "taken_at": "2026-12-12 (pre-0019 production migration)",
+  "project_ref": "ggxhqqckqivvmpnjgbrb",
+  "purpose": "Rollback data for drizzle/0019_global_pricing.sql which rewrites platform_plans catalog rows. Restore with UPDATE statements reversing the 0019 seed (and DROP the added columns/tables if a full rollback is required).",
+  "platform_plans_before": [
+    {"id": "business", "name": "Scale", "usd_cents": 11900, "duration_days": 30, "max_users": 30, "max_workflows": 100, "ai_token_limit": 1000000, "storage_limit": 1572864000, "features": ["30 included seats", "100 workflows", "1500 MiB versioned files", "1,000,000 AI usage units/month"], "active": true},
+    {"id": "community", "name": "Free", "usd_cents": 0, "duration_days": 30, "max_users": 5, "max_workflows": 5, "ai_token_limit": 50000, "storage_limit": 52428800, "features": ["5 included seats", "5 workflows", "50 MiB versioned files", "50,000 AI usage units/month"], "active": true},
+    {"id": "custom", "name": "Custom", "usd_cents": 0, "duration_days": 30, "max_users": 30, "max_workflows": 100, "ai_token_limit": 1000000, "storage_limit": 1572864000, "features": [], "active": false},
+    {"id": "pro", "name": "Growth", "usd_cents": 5900, "duration_days": 30, "max_users": 20, "max_workflows": 50, "ai_token_limit": 500000, "storage_limit": 786432000, "features": ["20 included seats", "50 workflows", "750 MiB versioned files", "500,000 AI usage units/month"], "active": true},
+    {"id": "starter", "name": "Starter", "usd_cents": 2900, "duration_days": 30, "max_users": 10, "max_workflows": 15, "ai_token_limit": 150000, "storage_limit": 262144000, "features": ["10 included seats", "15 workflows", "250 MiB versioned files", "150,000 AI usage units/month"], "active": true}
+  ],
+  "tenants_before": [
+    {"id": 1, "plan": "community", "subscription_status": "free", "has_snapshot": true},
+    {"id": 2, "plan": "community", "subscription_status": "free", "has_snapshot": true},
+    {"id": 4, "plan": "community", "subscription_status": "free", "has_snapshot": true},
+    {"id": 5, "plan": "community", "subscription_status": "free", "has_snapshot": true},
+    {"id": 6, "plan": "community", "subscription_status": "free", "has_snapshot": true},
+    {"id": 7, "plan": "community", "subscription_status": "free", "has_snapshot": true},
+    {"id": 8, "plan": "community", "subscription_status": "free", "has_snapshot": true},
+    {"id": 9, "plan": "business", "subscription_status": "active", "has_snapshot": true}
+  ],
+  "journal_before_rows": 19
+}

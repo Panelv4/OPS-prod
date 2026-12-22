@@ -27,14 +27,32 @@ function pgCode(error: unknown): string | undefined {
   return e?.cause?.code || e?.code;
 }
 
-async function verify(client: TestClient, email: string) {
-  const res = await client.request("/api/auth/me", {
-    method: "PATCH",
-    body: JSON.stringify({
-      verificationToken: await fixtureCode("verification", email),
-    }),
-  });
+async function assertSession(client: TestClient, email: string) {
+  const res = await client.request<{
+    authenticated: boolean;
+    user: { email: string; emailVerified: boolean };
+    workspaces: unknown[];
+    permissions: string[];
+  }>("/api/auth/me");
   assert.equal(res.status, 200);
+  assert.equal(res.data.authenticated, true);
+  assert.equal(res.data.user.email, email);
+  assert.equal(res.data.user.emailVerified, false);
+  assert.ok(res.data.workspaces.length > 0);
+  assert.ok(res.data.permissions.includes("dashboard:view"));
+}
+
+/** Free is spec'd at 1 seat (drizzle/0019); multi-member fixtures run as business. */
+async function upgradeFixtureWorkspace(email: string) {
+  const res = await pool.query(
+    `update tenants set plan='business', subscription_status='active',
+ plan_entitlements = null, paid_through = now() + interval '30 days'
+     where id in (select s.active_tenant_id from sessions s
+                  join users u on u.id = s.user_id
+                  where u.email = $1 and s.active_tenant_id is not null)`,
+    [email],
+  );
+  assert.ok((res.rowCount ?? 0) >= 1, `fixture workspace for ${email} upgraded`);
 }
 
 async function registerOwner(
@@ -54,7 +72,8 @@ async function registerOwner(
     }),
   });
   assert.equal(res.status, 201);
-  await verify(client, email);
+  await assertSession(client, email);
+  await upgradeFixtureWorkspace(email);
 }
 
 async function inTenant<T>(work: () => Promise<T>): Promise<T> {
@@ -114,7 +133,7 @@ before(async () => {
     }),
   });
   assert.equal(joined.status, 201);
-  await verify(manager, managerEmail);
+  await assertSession(manager, managerEmail);
   assert.equal(manager.tenantId, owner.tenantId);
 
   const customer = await owner.request<{ customer: { id: number } }>(

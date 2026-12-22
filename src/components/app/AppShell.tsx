@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Sparkles,
   Workflow,
+  Plug,
   Users,
   ReceiptText,
   Landmark,
@@ -33,8 +34,6 @@ import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import { Modal } from "@/components/ui/primitives";
 import { clearClientSession } from "@/lib/client-session";
-
-import { VerifyEmail } from "./VerifyEmail";
 
 interface NavItem {
   href: string;
@@ -138,6 +137,12 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
         label: "Billing & Plans",
         icon: CreditCard,
         permission: "workspace:billing",
+      },
+      {
+        href: "/app/integrations",
+        label: "Integrations",
+        icon: Plug,
+        permission: "integrations:view",
       },
       { href: "/app/settings", label: "Team & Settings", icon: Settings },
     ],
@@ -334,9 +339,6 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!session.user.emailVerified)
-    return <VerifyEmail onLogout={handleLogout} />;
-
   if (isPrintRoute && !isClosing) {
     return <>{children}</>;
   }
@@ -390,8 +392,9 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
         <Link
           href={isClosing ? "/app/settings" : "/app"}
           onClick={() => setMobileOpen(false)}
+          className="min-w-0 flex-1 pr-2"
         >
-          <OpsPilotLogo size="sm" />
+          <OpsPilotLogo size="sm" brandName={session.tenant.name} truncate />
         </Link>
         <button
           type="button"
@@ -479,6 +482,13 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
           const visibleItems = group.items.filter(
             (it) =>
               (!isClosing || it.href === "/app/settings") &&
+              (it.href === "/app/settings" ||
+                it.href === "/app/billing" ||
+                it.href === "/app/integrations" ||
+                !session.tenant.enabledModules ||
+                session.tenant.enabledModules.includes(
+                  it.href === "/app" ? "dashboard" : it.href.split("/")[2],
+                )) &&
               (!it.permission ||
                 can(it.permission) ||
                 (it.href === "/app/hrms" && can("hrms:payroll"))),
@@ -648,7 +658,7 @@ function WorkspaceChrome({ children }: { children: React.ReactNode }) {
                 >
                   <Bell className="h-4 w-4" />
                   {session.unreadNotifications > 0 && (
-                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-semibold text-white tabular">
+                    <span className="absolute -top-1 right-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-semibold text-white tabular">
                       {session.unreadNotifications > 9
                         ? "9+"
                         : session.unreadNotifications}

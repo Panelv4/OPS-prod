@@ -3,7 +3,7 @@ import { isReservedDemoEmail } from "@/lib/demo";
 import { readJson } from "@/lib/http";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import { db } from "@/db";
 import { tenants, users, workspaceMembers } from "@/db/schema";
 import {
@@ -25,10 +25,10 @@ import {
 } from "@/lib/auth";
 import { createNotification, recordAuditLog } from "@/lib/audit";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { queueVerification } from "@/lib/mail";
 import { checkCapacity } from "@/lib/entitlements";
 import { withTenantScope } from "@/db/tenant-context";
 import { claimWorkspaceInvitation } from "@/lib/invitations";
+import { getPlatformCatalog, getPlatformSettings, registrationAssignment } from "@/lib/platform-settings";
 
 const registerSchema = z.object({
   fullName: z.string().min(2).max(100),
@@ -64,6 +64,9 @@ export const POST = withRequestScope(async function POST(request: Request) {
       );
     }
 
+    const platformSettings = await getPlatformSettings();
+    if (platformSettings.maintenanceMode) throw new ApiError(503, "Registration is temporarily unavailable during platform maintenance.");
+    if (!platformSettings.registrationEnabled) throw new ApiError(403, "New registrations are currently disabled.");
     const body = registerSchema.parse(await readJson(request));
     const email = body.email.trim().toLowerCase();
     if (isReservedDemoEmail(email))
@@ -83,6 +86,7 @@ export const POST = withRequestScope(async function POST(request: Request) {
           id: users.id,
           email: users.email,
           fullName: users.fullName,
+          emailVerified: users.emailVerified,
         });
       if (!user)
         throw new ApiError(
@@ -108,6 +112,32 @@ export const POST = withRequestScope(async function POST(request: Request) {
           body.workspaceName || `${user.fullName}'s Workspace`,
         );
         const jurisdiction = body.jurisdiction || "IN";
+        const catalog = await getPlatformCatalog(tx);
+        const assignment = registrationAssignment(catalog, platformSettings);
+        if (assignment.subscriptionStatus === "trial") {
+          // Trial abuse guard: an owner email may hold only ONE currently-active
+          // trial across workspaces. Expired or paid history never blocks a new
+          // legitimate signup — only concurrent active trials do.
+          const [activeTrial] = await tx
+            .select({ id: tenants.id })
+            .from(tenants)
+            .innerJoin(workspaceMembers, eq(workspaceMembers.tenantId, tenants.id))
+            .innerJoin(users, eq(users.id, workspaceMembers.userId))
+            .where(
+              and(
+                eq(users.email, email),
+                eq(workspaceMembers.role, "owner"),
+                eq(tenants.subscriptionStatus, "trial"),
+                gt(tenants.trialEndsAt, new Date()),
+              ),
+            )
+            .limit(1);
+          if (activeTrial)
+            throw new ApiError(
+              409,
+              "An active free trial already exists for this email address. Sign in to your existing workspace instead.",
+            );
+        }
         [workspace] = await tx
           .insert(tenants)
           .values({
@@ -122,7 +152,8 @@ export const POST = withRequestScope(async function POST(request: Request) {
                 ? "VAT"
                 : "Tax",
             defaultTaxBps: 0,
-            plan: "community",
+            ...assignment,
+            primaryOwnerUserId: user.id,
             dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS,
             rolePermissions: DEFAULT_ROLE_PERMISSIONS,
           })
@@ -139,7 +170,6 @@ export const POST = withRequestScope(async function POST(request: Request) {
             role,
             title: role.replace("_", " "),
           });
-          await queueVerification(user, tx, workspace.id);
           await createNotification(
             {
               tenantId: workspace.id,
@@ -182,9 +212,9 @@ export const POST = withRequestScope(async function POST(request: Request) {
     const response = NextResponse.json(
       {
         ...publicResult,
-        user: { ...result.user, emailVerified: false },
+        user: result.user,
         csrfToken: session.csrfToken,
-        emailVerificationPending: true,
+        emailVerificationPending: false,
       },
       { status: 201 },
     );

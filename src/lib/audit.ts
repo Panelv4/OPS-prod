@@ -82,7 +82,6 @@ export async function createNotification(
           and(
             eq(workspaceMembers.tenantId, params.tenantId),
             eq(workspaceMembers.status, "active"),
-            eq(users.emailVerified, true),
             eq(users.accountStatus, "active"),
             params.userId ? eq(users.id, params.userId) : undefined,
             params.targetRole

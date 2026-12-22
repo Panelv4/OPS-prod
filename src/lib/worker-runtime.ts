@@ -15,6 +15,7 @@ import {
   writeStructuredLog,
 } from "./observability";
 import { operationalHealthConfig } from "./operations-health";
+import { runIntegrationWorker } from "./integrations/service";
 
 type SmtpTransport = NonNullable<ReturnType<typeof smtpTransport>>;
 
@@ -213,6 +214,7 @@ export interface WorkerIterationResult {
   swept: boolean;
   workflowsAdvanced: number;
   mailDelivered: boolean;
+  integrationsProcessed: number;
 }
 
 export async function runWorkerIteration(
@@ -230,6 +232,7 @@ export async function runWorkerIteration(
       sql`delete from mail_jobs where status in ('sent','failed','cancelled') and finished_at < now() - interval '30 days'`,
     );
     await db.execute(sql`select opspilot_cleanup_expired_idempotency()`);
+    await db.execute(sql`select public.opspilot_cleanup_integration_events()`);
     cleanupState.nextCleanup = Date.now() + 60_000;
     cleaned = true;
   }
@@ -270,7 +273,8 @@ export async function runWorkerIteration(
       smtp.sendMail({ ...msg, from: process.env.SMTP_FROM }),
     )),
   );
-  return { cleaned, swept, workflowsAdvanced, mailDelivered };
+  const integrationsProcessed = await runIntegrationWorker();
+  return { cleaned, swept, workflowsAdvanced, mailDelivered, integrationsProcessed };
 }
 
 async function interruptibleWait(ms: number, signal: AbortSignal) {
@@ -320,7 +324,8 @@ export async function runWorkerLoop(options: { once?: boolean } = {}) {
               result.cleaned ||
               result.swept ||
               result.workflowsAdvanced > 0 ||
-              result.mailDelivered;
+              result.mailDelivered ||
+              result.integrationsProcessed > 0;
             if (didWork || process.env.OPSPILOT_LOG_WORKER === "1")
               writeStructuredLog("info", "worker.iteration.completed", {
                 workerId: heartbeat.workerId,
@@ -330,6 +335,7 @@ export async function runWorkerLoop(options: { once?: boolean } = {}) {
                 swept: result.swept,
                 workflowsAdvanced: result.workflowsAdvanced,
                 mailDelivered: result.mailDelivered,
+                integrationsProcessed: result.integrationsProcessed,
               });
             if (!didWork) idleDelay = heartbeat.pollIntervalMs;
             else idleDelay = 0;

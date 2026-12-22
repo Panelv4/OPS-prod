@@ -92,6 +92,69 @@
       "when": 1797075373833,
       "tag": "0012_operational_health",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797100000000,
+      "tag": "0013_retire_email_verification",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797310579964,
+      "tag": "0014_platform_admin",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797310786105,
+      "tag": "0015_platform_revenue",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797311000000,
+      "tag": "0016_integration_engine",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797608172124,
+      "tag": "0017_upi_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797611400000,
+      "tag": "0018_support_tickets",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797659843200,
+      "tag": "0019_global_pricing",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797662941006,
+      "tag": "0020_pricing_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797873600000,
+      "tag": "0021_founder_plan",
+      "breakpoints": true
     }
   ]
 }

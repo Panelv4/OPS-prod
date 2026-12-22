@@ -6,7 +6,6 @@ import { decryptSecret } from "./security";
 import { logServiceError } from "./observability";
 
 const subjects: Record<string, string> = {
-  verification: "Verify your work email",
   recovery: "Password recovery",
   invitation: "Workspace invitation",
   notification: "Workspace notification",
@@ -55,6 +54,22 @@ export async function deliverMail(
       .for("update", { skipLocked: true });
     if (!job) return false;
     const attempts = job.attempts + 1;
+    // Verification mail was retired. Scrub old queued jobs without sending them.
+    if (job.kind === "verification") {
+      await tx
+        .update(mailJobs)
+        .set({
+          status: "cancelled",
+          payload: null,
+          recipientHash: null,
+          userId: null,
+          tenantId: null,
+          finishedAt: new Date(),
+          attempts,
+        })
+        .where(eq(mailJobs.id, job.id));
+      return true;
+    }
     try {
       if (job.expiresAt <= new Date()) throw new Error("expired");
       const { to, text } = JSON.parse(decryptSecret(job.payload || "") || "{}");

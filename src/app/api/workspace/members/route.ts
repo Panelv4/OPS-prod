@@ -178,15 +178,8 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           !(await verifyPassword(body.currentPassword!, current.passwordHash))
         )
           throw new ApiError(403, "Current password is incorrect.");
-        if (
-          !targetUser ||
-          targetUser.accountStatus !== "active" ||
-          !targetUser.emailVerified
-        )
-          throw new ApiError(
-            409,
-            "The new owner must have an active, email-verified account.",
-          );
+        if (!targetUser || targetUser.accountStatus !== "active")
+          throw new ApiError(409, "The new owner must have an active account.");
         const [tenant] = await tx
           .select({ id: tenants.id })
           .from(tenants)
@@ -211,6 +204,7 @@ export const PATCH = withRequestScope(async function PATCH(request: Request) {
           .for("update");
         if (!targetMember)
           throw new ApiError(409, "Membership is no longer active.");
+        await tx.update(tenants).set({ primaryOwnerUserId: targetUser.id, updatedAt: new Date() }).where(eq(tenants.id, ctx.tenantId));
         await tx
           .update(workspaceMembers)
           .set({ role: "administrator", title: "Administrator" })

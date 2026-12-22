@@ -29,6 +29,7 @@ interface InvoiceRow {
   docType: "quotation" | "sales_order" | "invoice";
   invoiceNumber: string;
   status: string;
+  fulfillmentStatus?: string | null;
   issueDate: string;
   dueDate: string;
   subtotalCents: number;
@@ -387,6 +388,7 @@ export default function SalesPage() {
                 </td>
                 <td className="px-4 py-3">
                   <StatusPill status={d.status} />
+                  {d.fulfillmentStatus && <div className="mt-1 text-[10px] text-slate-500">Fulfillment: {d.fulfillmentStatus.replace("_", " ")}</div>}
                   {d.reminderCount > 0 && (
                     <div className="mt-0.5 text-[10px] text-slate-400">
                       {d.reminderCount} reminder(s)

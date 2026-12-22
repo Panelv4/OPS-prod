@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool, type PoolClient, type QueryConfig } from "pg";
 import * as schema from "./schema";
+import { postgresConnectionConfig } from "./postgres-tls";
 import { logServiceError } from "@/lib/observability";
 import {
   captureTenantScope,
@@ -99,7 +100,7 @@ function recordPoolAcquisitionFailure(error: unknown) {
 function createPool(): Pool {
   const bindings = new WeakMap<PoolClient, TenantScope>();
   const rawPool = new Pool({
-    connectionString: databaseUrl,
+    ...postgresConnectionConfig(databaseUrl),
     max: poolLimits.max,
     idleTimeoutMillis: poolLimits.idleTimeoutMs,
     connectionTimeoutMillis: poolLimits.connectionTimeoutMs,

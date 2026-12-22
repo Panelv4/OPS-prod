@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pool } from "../src/db";
 import { withTenantScope } from "../src/db/tenant-context";
-import { assertPrivateFixture, fixtureCode } from "./fixture-mail";
+import { assertPrivateFixture } from "./fixture-mail";
 import { makeClient } from "./http-client";
 
 let child: ChildProcess | null = null;
@@ -115,13 +115,13 @@ test(
         }),
       });
       assert.equal(registered.status, 201);
-      const verified = await client.request("/api/auth/me", {
-        method: "PATCH",
-        body: JSON.stringify({
-          verificationToken: await fixtureCode("verification", email),
-        }),
-      });
-      assert.equal(verified.status, 200);
+      const session = await client.request<{
+        authenticated: boolean;
+        user: { emailVerified: boolean };
+      }>("/api/auth/me");
+      assert.equal(session.status, 200);
+      assert.equal(session.data.authenticated, true);
+      assert.equal(session.data.user.emailVerified, false);
 
       const key = `restart-replay-${tag}`;
       const body = JSON.stringify({

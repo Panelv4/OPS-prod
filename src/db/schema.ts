@@ -3,6 +3,7 @@ import {
   serial,
   integer,
   bigint,
+  numeric,
   text,
   boolean,
   timestamp,
@@ -87,7 +88,24 @@ export type WorkspaceRole =
   | "salesperson"
   | "employee";
 
-export type PlanTier = "community" | "starter" | "pro" | "business" | "custom";
+export type PlanTier = "community" | "starter" | "pro" | "business" | "founder" | "custom";
+export type SubscriptionStatus = "free" | "trial" | "active" | "past_due" | "expired" | "cancelled" | "suspended" | "complimentary";
+export type PlatformRole = "owner" | "administrator";
+export interface PlanEntitlements {
+  planId?: PlanTier;
+  usdCents?: number;
+  durationDays?: number;
+  maxUsers: number;
+  maxClients?: number;
+  maxActiveProjects?: number;
+  maxWorkflows: number;
+  aiTokenLimit: number;
+  aiOpsPerMonth?: number;
+  automationExecsPerMonth?: number;
+  storageLimit: number;
+  features: string[];
+  enabledModules: string[];
+}
 
 export const users = pgTable(
   "users",
@@ -98,6 +116,7 @@ export const users = pgTable(
     fullName: text("full_name").notNull(),
     phone: text("phone"),
     avatarUrl: text("avatar_url"),
+    // Legacy metadata only; mailbox verification is not required for access.
     emailVerified: boolean("email_verified").notNull().default(false),
     verificationTokenHash: text("verification_token_hash"),
     verificationExpiresAt: timestamp("verification_expires_at"),
@@ -169,9 +188,37 @@ export const tenants = pgTable(
     lastSweepDate: text("last_sweep_date"),
     aiUsageMonth: text("ai_usage_month"),
     stripeCustomerId: text("stripe_customer_id").unique(),
+    stripeSubscriptionId: text("stripe_subscription_id"),
     paidThrough: timestamp("paid_through"),
+    primaryOwnerUserId: integer("primary_owner_user_id").references(() => users.id, { onDelete: "set null" }),
+    subscriptionStatus: text("subscription_status").$type<SubscriptionStatus>().notNull().default("free"),
+    subscriptionSource: text("subscription_source").notNull().default("legacy"),
+    manualOverride: boolean("manual_override").notNull().default(false),
+    subscriptionStartedAt: timestamp("subscription_started_at"),
+    trialEndsAt: timestamp("trial_ends_at"),
+    subscriptionDurationDays: integer("subscription_duration_days"),
+    renewalMode: text("renewal_mode").notNull().default("none"),
+    priceOverrideCents: integer("price_override_cents"),
+    providerPlan: text("provider_plan").$type<PlanTier>(),
+    providerStatus: text("provider_status"),
+    providerPaidThrough: timestamp("provider_paid_through"),
+    // Locked agreement terms for the current subscription (null = legacy predating global pricing).
+    billingCurrency: text("billing_currency"),
+    billingCountry: text("billing_country"),
+    agreedPriceMinor: integer("agreed_price_minor"),
+    exchangeRateUsed: numeric("exchange_rate_used", { precision: 18, scale: 8 }),
+    exchangeRateAt: timestamp("exchange_rate_at", { withTimezone: true }),
+    pricingVersion: integer("pricing_version"),
+    planEntitlements: jsonb("plan_entitlements").$type<PlanEntitlements>(),
+    platformSuspended: boolean("platform_suspended").notNull().default(false),
+    suspendedAt: timestamp("suspended_at"),
+    suspensionReason: text("suspension_reason"),
     aiTokensUsed: integer("ai_tokens_used").notNull().default(0),
     aiTokenLimit: integer("ai_token_limit").notNull().default(50000),
+    aiOpsUsed: integer("ai_ops_used").notNull().default(0),
+    aiOpsMonth: text("ai_ops_month").notNull().default(""),
+    automationExecsUsed: integer("automation_execs_used").notNull().default(0),
+    automationExecsMonth: text("automation_execs_month").notNull().default(""),
     storageBytesUsed: bigint("storage_bytes_used", { mode: "number" })
       .notNull()
       .default(0),
@@ -197,6 +244,13 @@ export const tenants = pgTable(
   },
   (t) => [
     uniqueIndex("tenants_slug_idx").on(t.slug),
+    index("tenants_primary_owner_idx").on(t.primaryOwnerUserId),
+    index("tenants_subscription_status_idx").on(t.subscriptionStatus),
+    index("tenants_created_at_idx").on(t.createdAt),
+    check("tenants_platform_subscription_chk", sql`${t.subscriptionStatus} in ('free','trial','active','past_due','expired','cancelled','suspended','complimentary') and ${t.subscriptionSource} in ('legacy','provider','manual') and ${t.renewalMode} in ('none','auto','manual')`),
+    check("tenants_platform_price_chk", sql`${t.priceOverrideCents} is null or ${t.priceOverrideCents} >= 0`),
+    check("tenants_platform_duration_chk", sql`${t.subscriptionDurationDays} is null or ${t.subscriptionDurationDays} between 1 and 3650`),
+    check("tenants_platform_suspension_chk", sql`(${t.platformSuspended} = false and ${t.suspendedAt} is null) or (${t.platformSuspended} = true and ${t.suspendedAt} is not null)`),
     index("tenants_closing_purge_idx")
       .on(t.lifecycleStatus, t.purgeAfter)
       .where(sql`${t.lifecycleStatus} = 'closing'`),
@@ -204,6 +258,136 @@ export const tenants = pgTable(
       "tenants_lifecycle_chk",
       sql`(${t.lifecycleStatus} = 'active' and ${t.closureRequestedAt} is null and ${t.purgeAfter} is null) or (${t.lifecycleStatus} = 'closing' and ${t.closureRequestedAt} is not null and ${t.purgeAfter} > ${t.closureRequestedAt})`,
     ),
+  ],
+);
+
+export const platformAdmins = pgTable("platform_admins", {
+  id: serial("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  fullName: text("full_name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  role: text("role").$type<PlatformRole>().notNull().default("administrator"),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+}, (t) => [check("platform_admin_role_chk", sql`${t.role} in ('owner','administrator')`)]);
+
+export const platformSessions = pgTable("platform_sessions", {
+  id: serial("id").primaryKey(),
+  adminId: integer("admin_id").notNull().references(() => platformAdmins.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  csrfToken: text("csrf_token").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+}, (t) => [index("platform_sessions_admin_idx").on(t.adminId), index("platform_sessions_expiry_idx").on(t.expiresAt)]);
+
+export const platformAuditLogs = pgTable("platform_audit_logs", {
+  id: serial("id").primaryKey(),
+  adminId: integer("admin_id").references(() => platformAdmins.id, { onDelete: "set null" }),
+  adminEmail: text("admin_email").notNull(),
+  adminName: text("admin_name").notNull(),
+  tenantId: integer("tenant_id"), // deliberately no FK: immutable attribution survives permanent deletion
+  tenantName: text("tenant_name"),
+  action: text("action").notNull(),
+  before: jsonb("before").$type<Record<string, unknown> | null>(),
+  after: jsonb("after").$type<Record<string, unknown> | null>(),
+  reason: text("reason"),
+  ipAddress: text("ip_address"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("platform_audit_tenant_idx").on(t.tenantId, t.createdAt), index("platform_audit_admin_idx").on(t.adminId, t.createdAt), index("platform_audit_created_idx").on(t.createdAt)]);
+
+export const platformSettings = pgTable("platform_settings", {
+  id: integer("id").primaryKey().default(1),
+  registrationEnabled: boolean("registration_enabled").notNull().default(true),
+  maintenanceMode: boolean("maintenance_mode").notNull().default(false),
+  announcementEnabled: boolean("announcement_enabled").notNull().default(false),
+  announcement: text("announcement").notNull().default(""),
+  trialDays: integer("trial_days").notNull().default(14),
+  defaultPlan: text("default_plan").$type<PlanTier>().notNull().default("community"),
+  /** Per-currency psychological rounding rules for converted prices, e.g. {"EUR":{"mode":"charm9"}}. */
+  roundingRules: jsonb("rounding_rules")
+    .$type<Record<string, { mode: "nearest" | "charm9" | "ceil" | "none"; step?: number }>>()
+    .notNull()
+    .default({}),
+  /** Bumped whenever configured plan prices change; stored on new agreements for deterministic replay. */
+  pricingVersion: integer("pricing_version").notNull().default(1),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedByAdminId: integer("updated_by_admin_id").references(() => platformAdmins.id, { onDelete: "set null" }),
+}, (t) => [check("platform_settings_singleton_chk", sql`${t.id} = 1 and ${t.trialDays} between 0 and 365 and ${t.pricingVersion} >= 1`)]);
+
+// Anonymized financial totals survive account erasure; no tenant/user FK or name is retained.
+export const platformRevenue = pgTable("platform_revenue", {
+  invoiceKeyHash: text("invoice_key_hash").primaryKey(),
+  occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+  amountCents: integer("amount_cents").notNull(),
+  refundedCents: integer("refunded_cents").notNull().default(0),
+  currency: text("currency").notNull(),
+  plan: text("plan").$type<PlanTier>().notNull(),
+}, (t) => [index("platform_revenue_date_idx").on(t.occurredAt), check("platform_revenue_amount_chk", sql`${t.amountCents} >= 0 and ${t.refundedCents} between 0 and ${t.amountCents}`)]);
+
+export const platformPlans = pgTable("platform_plans", {
+  id: text("id").$type<PlanTier>().primaryKey(),
+  name: text("name").notNull(),
+  usdCents: integer("usd_cents").notNull(),
+  /** Deliberate India price in whole INR; independent of USD conversion. */
+  inrPrice: integer("inr_price").notNull().default(0),
+  durationDays: integer("duration_days").notNull().default(30),
+  maxUsers: integer("max_users").notNull(),
+  maxClients: integer("max_clients").notNull().default(3),
+  maxActiveProjects: integer("max_active_projects").notNull().default(2),
+  maxWorkflows: integer("max_workflows").notNull(),
+  aiTokenLimit: integer("ai_token_limit").notNull(),
+  aiOpsPerMonth: integer("ai_ops_per_month").notNull().default(10),
+  automationExecsPerMonth: integer("automation_execs_per_month").notNull().default(20),
+  storageLimit: bigint("storage_limit", { mode: "number" }).notNull(),
+  features: jsonb("features").$type<string[]>().notNull().default([]),
+  enabledModules: jsonb("enabled_modules").$type<string[]>().notNull().default([]),
+  active: boolean("active").notNull().default(true),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  check("platform_plan_values_chk", sql`${t.id} in ('community','starter','pro','business','founder','custom') and ${t.usdCents} >= 0 and ${t.durationDays} between 1 and 3650 and ${t.maxUsers} between 1 and 100000 and ${t.maxWorkflows} between 0 and 100000 and ${t.aiTokenLimit} between 0 and 1000000000 and ${t.storageLimit} between 0 and 1099511627776`),
+  check("platform_plan_pricing_chk", sql`${t.inrPrice} >= 0 and ${t.maxClients} >= 0 and ${t.maxActiveProjects} >= 0 and ${t.aiOpsPerMonth} >= 0 and ${t.automationExecsPerMonth} >= 0`),
+]);
+
+// Regional/country pricing overrides beat exchange-rate conversion (priority 1-2).
+// India's deliberate INR pricing lives on platform_plans.inr_price and is checked
+// before conversion; no override row is required for it.
+export const pricingOverrides = pgTable(
+  "pricing_overrides",
+  {
+    id: serial("id").primaryKey(),
+    scopeType: text("scope_type").$type<"country" | "region">().notNull(),
+    scopeValue: text("scope_value").notNull(),
+    planId: text("plan_id").$type<PlanTier>().notNull(),
+    currency: text("currency").notNull(),
+    amountMinor: integer("amount_minor").notNull(),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("pricing_overrides_scope_plan_idx").on(t.scopeType, t.scopeValue, t.planId),
+    index("pricing_overrides_plan_idx").on(t.planId),
+    check("pricing_overrides_scope_chk", sql`${t.scopeType} in ('country','region') and length(${t.scopeValue}) between 2 and 16 and upper(${t.scopeValue}) = ${t.scopeValue}`),
+    check("pricing_overrides_amount_chk", sql`${t.amountMinor} >= 0`),
+    check("pricing_overrides_currency_chk", sql`length(${t.currency}) = 3 and upper(${t.currency}) = ${t.currency}`),
+  ],
+);
+
+// Server-side USD→currency snapshot with rate, timestamp and source.
+export const exchangeRates = pgTable(
+  "exchange_rates",
+  {
+    currency: text("currency").primaryKey(),
+    rate: numeric("rate", { precision: 18, scale: 8 }).notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull(),
+    source: text("source").notNull(),
+  },
+  (t) => [
+    check("exchange_rates_value_chk", sql`length(${t.currency}) = 3 and upper(${t.currency}) = ${t.currency} and ${t.rate} > 0`),
   ],
 );
 
@@ -647,6 +831,7 @@ export const invoices = pgTable(
     docType: text("doc_type").notNull().default("invoice"), // quotation | sales_order | invoice
     invoiceNumber: text("invoice_number").notNull(),
     status: text("status").notNull().default("sent"), // draft | sent | approved | partial | paid | overdue | refunded | cancelled
+    fulfillmentStatus: text("fulfillment_status"), // external fulfillment; native documents remain null
     issueDate: text("issue_date").notNull(),
     dueDate: text("due_date").notNull(),
     subtotalCents: bigint("subtotal_cents", { mode: "number" })
@@ -690,6 +875,7 @@ export const invoices = pgTable(
     }),
 
     index("invoices_tenant_idx").on(t.tenantId),
+    check("invoices_fulfillment_chk", sql`${t.fulfillmentStatus} is null or ${t.fulfillmentStatus} in ('unfulfilled','partial','fulfilled','cancelled','returned','unknown')`),
     uniqueIndex("invoices_number_idx").on(t.tenantId, t.invoiceNumber),
     index("invoices_open_report_idx")
       .on(t.tenantId, t.dueDate, t.id)
@@ -1536,6 +1722,79 @@ export const subscriptionInvoices = pgTable(
     index("subscription_invoice_workspace_idx").on(t.tenantId, t.periodEnd),
   ],
 ).enableRLS();
+
+// UPI QR payment submissions: workspace owners file a transaction reference;
+// platform administrators verify against the bank app before access activates.
+export const upiPaymentClaims = pgTable(
+  "upi_payment_claims",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    plan: text("plan").$type<PlanTier>().notNull(),
+    amountInr: integer("amount_inr").notNull(),
+    reference: text("reference").notNull(),
+    note: text("note"),
+    status: text("status")
+      .$type<"pending" | "verified" | "rejected">()
+      .notNull()
+      .default("pending"),
+    reviewReason: text("review_reason"),
+    reviewedAt: timestamp("reviewed_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    tenantPolicy(),
+    uniqueIndex("upi_claims_reference_idx").on(t.reference),
+    index("upi_claims_tenant_idx").on(t.tenantId),
+    index("upi_claims_status_idx").on(t.status),
+    check("upi_claims_plan_chk", sql`${t.plan} in ('starter','pro','business')`),
+    check("upi_claims_amount_chk", sql`${t.amountInr} > 0`),
+    check("upi_claims_status_chk", sql`${t.status} in ('pending','verified','rejected')`),
+    check(
+      "upi_claims_reviewed_chk",
+      sql`(${t.status} = 'pending' and ${t.reviewedAt} is null) or (${t.status} <> 'pending' and ${t.reviewedAt} is not null)`,
+    ),
+  ],
+).enableRLS();
+
+// Public support & contact messages submitted from /support. No workspace
+// linkage by design; platform administrators triage them from the console.
+export const supportTickets = pgTable(
+  "support_tickets",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    topic: text("topic")
+      .$type<"billing" | "payments" | "account" | "technical" | "other">()
+      .notNull()
+      .default("other"),
+    message: text("message").notNull(),
+    status: text("status")
+      .$type<"open" | "responded" | "closed">()
+      .notNull()
+      .default("open"),
+    responseNote: text("response_note"),
+    respondedAt: timestamp("responded_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("support_tickets_status_idx").on(t.status),
+    index("support_tickets_created_idx").on(t.createdAt),
+    check(
+      "support_tickets_topic_chk",
+      sql`${t.topic} in ('billing','payments','account','technical','other')`,
+    ),
+    check(
+      "support_tickets_status_chk",
+      sql`${t.status} in ('open','responded','closed')`,
+    ),
+  ],
+);
+
 export const projectTime = pgTable(
   "project_time",
   {
@@ -1624,3 +1883,133 @@ export const workspacePurgeReceipts = pgTable("workspace_purge_receipts", {
     .notNull()
     .defaultNow(),
 });
+
+// ============================================================================
+// 15. COMMERCE INTEGRATION ENGINE (tenant-owned, durable, encrypted)
+// ============================================================================
+
+export type IntegrationProvider = "custom" | "shopify" | "woocommerce" | "csv";
+export type IntegrationMode = "webhook" | "api" | "csv";
+export type IntegrationStockMode = "orders" | "external" | "off";
+export interface IntegrationConfig {
+  stockMode: IntegrationStockMode;
+  updateExisting: boolean;
+  allowGuest: boolean;
+  pageSize: number;
+  resources: string[];
+  locationId?: string;
+}
+
+export const integrations = pgTable("integrations", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<IntegrationProvider>().notNull(),
+  name: text("name").notNull(),
+  mode: text("mode").$type<IntegrationMode>().notNull(),
+  status: text("status").notNull().default("active"),
+  webhookTokenHash: text("webhook_token_hash"),
+  webhookTokenCiphertext: text("webhook_token_ciphertext"),
+  webhookSecretCiphertext: text("webhook_secret_ciphertext"),
+  credentialsCiphertext: text("credentials_ciphertext"),
+  credentialExpiresAt: timestamp("credential_expires_at", { withTimezone: true }),
+  baseUrl: text("base_url"),
+  config: jsonb("config").$type<IntegrationConfig>().notNull(),
+  syncIntervalMinutes: integer("sync_interval_minutes").notNull().default(0),
+  nextSyncAt: timestamp("next_sync_at", { withTimezone: true }),
+  lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+  lastErrorCode: text("last_error_code"),
+  createdByUserId: integer("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  uniqueIndex("integrations_tenant_pair").on(t.tenantId, t.id),
+  uniqueIndex("integrations_webhook_hash_idx").on(t.webhookTokenHash),
+  index("integrations_tenant_idx").on(t.tenantId),
+  index("integrations_next_sync_idx").on(t.nextSyncAt).where(sql`${t.status} = 'active'`),
+  check("integrations_provider_chk", sql`${t.provider} in ('custom','shopify','woocommerce','csv')`),
+  check("integrations_mode_chk", sql`${t.mode} in ('webhook','api','csv')`),
+  check("integrations_status_chk", sql`${t.status} in ('active','disconnected')`),
+  check("integrations_interval_chk", sql`${t.syncIntervalMinutes} between 0 and 1440`),
+]).enableRLS();
+
+export const integrationRuns = pgTable("integration_runs", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  integrationId: integer("integration_id").notNull().references(() => integrations.id, { onDelete: "cascade" }),
+  source: text("source").notNull(),
+  status: text("status").notNull().default("queued"),
+  resourceIndex: integer("resource_index").notNull().default(0),
+  page: integer("page").notNull().default(1),
+  cursorCiphertext: text("cursor_ciphertext"),
+  attempts: integer("attempts").notNull().default(0),
+  runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
+  leaseToken: text("lease_token"),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  lastErrorCode: text("last_error_code"),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  uniqueIndex("integration_runs_tenant_pair").on(t.tenantId,t.id),
+  foreignKey({ name: "integration_runs_integration_tenant_fk", columns: [t.tenantId,t.integrationId], foreignColumns: [integrations.tenantId,integrations.id] }),
+  index("integration_runs_tenant_idx").on(t.tenantId,t.integrationId,t.createdAt),
+  index("integration_runs_due_idx").on(t.status,t.runAfter),
+  check("integration_runs_source_chk", sql`${t.source} in ('manual','scheduled','csv')`),
+  check("integration_runs_status_chk", sql`${t.status} in ('queued','running','completed','failed','cancelled')`),
+  check("integration_runs_attempts_chk", sql`${t.attempts} >= 0 and ${t.page} >= 1 and ${t.resourceIndex} >= 0`),
+]).enableRLS();
+
+export const integrationEvents = pgTable("integration_events", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  integrationId: integer("integration_id").notNull().references(() => integrations.id, { onDelete: "cascade" }),
+  runId: integer("run_id").references(() => integrationRuns.id, { onDelete: "set null" }),
+  eventKey: text("event_key").notNull(),
+  eventType: text("event_type").notNull(),
+  source: text("source").notNull(),
+  rowNumber: integer("row_number"),
+  payloadCiphertext: text("payload_ciphertext"),
+  payloadHash: text("payload_hash").notNull(),
+  status: text("status").notNull().default("queued"),
+  attempts: integer("attempts").notNull().default(0),
+  maxAttempts: integer("max_attempts").notNull().default(6),
+  runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
+  leaseToken: text("lease_token"),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  lastErrorCode: text("last_error_code"),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  foreignKey({ name: "integration_events_integration_tenant_fk", columns: [t.tenantId,t.integrationId], foreignColumns: [integrations.tenantId,integrations.id] }),
+  foreignKey({ name: "integration_events_run_tenant_fk", columns: [t.tenantId,t.runId], foreignColumns: [integrationRuns.tenantId,integrationRuns.id] }),
+  uniqueIndex("integration_events_key_idx").on(t.integrationId,t.eventKey),
+  index("integration_events_tenant_idx").on(t.tenantId,t.integrationId,t.createdAt),
+  index("integration_events_due_idx").on(t.status,t.runAfter),
+  index("integration_events_run_idx").on(t.tenantId,t.runId),
+  check("integration_events_source_chk", sql`${t.source} in ('webhook','api','csv')`),
+  check("integration_events_status_chk", sql`${t.status} in ('queued','processing','processed','skipped','failed')`),
+  check("integration_events_attempts_chk", sql`${t.attempts} >= 0 and ${t.maxAttempts} between 1 and 20`),
+]).enableRLS();
+
+export const integrationObjects = pgTable("integration_objects", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  integrationId: integer("integration_id").notNull().references(() => integrations.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  externalId: text("external_id").notNull(),
+  localId: integer("local_id").notNull(),
+  version: text("version"),
+  fingerprint: text("fingerprint"),
+  metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  tenantPolicy(),
+  foreignKey({ name: "integration_objects_integration_tenant_fk", columns: [t.tenantId,t.integrationId], foreignColumns: [integrations.tenantId,integrations.id] }),
+  uniqueIndex("integration_objects_external_idx").on(t.integrationId,t.kind,t.externalId),
+  index("integration_objects_tenant_idx").on(t.tenantId,t.integrationId,t.kind),
+  check("integration_objects_kind_chk", sql`${t.kind} in ('customer','product','order','payment','refund','stock')`),
+]).enableRLS();

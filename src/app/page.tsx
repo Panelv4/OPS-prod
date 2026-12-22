@@ -22,7 +22,8 @@ import {
 } from "lucide-react";
 import { OpsPilotLogo } from "@/components/brand/OpsPilotLogo";
 import { ThemeToggleButton } from "@/components/providers/ThemeProvider";
-import { DEFAULT_PLANS } from "@/lib/permissions";
+import { usePublicPlatform } from "@/components/providers/PublicPlatformProvider";
+import { usePricing } from "@/components/providers/PricingProvider";
 
 const MODULES = [
   {
@@ -88,6 +89,8 @@ const MODULES = [
 ];
 
 export default function LandingPage() {
+  const { plans } = usePublicPlatform();
+  const { planPrice, pricing } = usePricing();
   return (
     <div className="min-h-screen bg-white text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
       {/* Top Navbar */}
@@ -113,6 +116,12 @@ export default function LandingPage() {
             >
               Pricing
             </a>
+            <Link
+              href="/agency-workspace"
+              className="hover:text-slate-900 dark:hover:text-white"
+            >
+              White-label
+            </Link>
           </nav>
           <div className="flex items-center gap-2.5">
             <ThemeToggleButton />
@@ -169,8 +178,14 @@ export default function LandingPage() {
               </Link>
             </div>
             <p className="mt-4 text-xs text-slate-500 dark:text-slate-500">
-              Local preview · Use fictional data only · No live charges
+              14-day free trial on paid plans · Export your full ledger anytime
             </p>
+            <Link
+              href="/agency-workspace"
+              className="mt-4 inline-block text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-400"
+            >
+              Looking for a white-label agency workspace?
+            </Link>
           </div>
 
           {/* Crisp Executive Architecture Preview Window */}
@@ -351,13 +366,16 @@ export default function LandingPage() {
               Simple pricing for the whole workspace.
             </h2>
             <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
-              Proposed monthly USD pricing for discovery. Paid plans are not on
-              sale. Start free; no live charges.
+              USD is our base currency; prices below are localized for your
+              country. India is billed in INR, other regions show a converted
+              estimate with the billed currency disclosed. Start free; paid
+              plans include a 14-day free trial, and your full ledger exports
+              anytime.
             </p>
           </div>
 
-          <div className="mt-12 grid gap-4 md:grid-cols-3 lg:grid-cols-4">
-            {DEFAULT_PLANS.map((plan) => (
+          <div className="mt-12 grid gap-4 md:grid-cols-3 lg:grid-cols-5">
+            {plans.map((plan) => (
               <div
                 key={plan.id}
                 className={`flex flex-col rounded-2xl border p-5 ${
@@ -366,21 +384,45 @@ export default function LandingPage() {
                     : "border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
                 }`}
               >
-                <div className="text-sm font-semibold">{plan.name}</div>
-                <div className="mt-3 flex items-baseline gap-1 tabular">
-                  <span className="text-3xl font-bold tracking-tight">
-                    {plan.priceDisplay}
-                  </span>
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  {plan.name}
+                  {plan.id === "founder" && (
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      🎄 Christmas deal
+                    </span>
+                  )}
                 </div>
-                <div
-                  className={`text-xs ${
-                    plan.highlighted
-                      ? "text-slate-300"
-                      : "text-slate-500 dark:text-slate-400"
-                  }`}
-                >
-                  {plan.period}
-                </div>
+                {(() => {
+                  const price = planPrice(plan.id);
+                  const converted =
+                    price && pricing && pricing.checkoutCurrency !== price.currency;
+                  const duration = plan.durationDays ?? 30;
+                  const periodLabel =
+                    duration === 30 ? "/month" : duration >= 365 ? "/year" : `/${duration} days`;
+                  const periodShort =
+                    duration === 30 ? "/mo" : duration >= 365 ? "/yr" : `/${duration}d`;
+                  return (
+                    <>
+                      <div className="mt-3 flex items-baseline gap-1 tabular">
+                        <span className="text-3xl font-bold tracking-tight">
+                          {price?.display ?? plan.priceDisplay}
+                        </span>
+                        <span className="text-sm font-medium">{periodLabel}</span>
+                      </div>
+                      <div
+                        className={`text-xs ${
+                          plan.highlighted
+                            ? "text-slate-300"
+                            : "text-slate-500 dark:text-slate-400"
+                        }`}
+                      >
+                        {converted
+                          ? `Billed in ${pricing!.checkoutCurrency} ${plan.priceDisplay}${periodShort} · ${price!.displayWithCode} estimate`
+                          : `per workspace · ${price?.currency ?? "USD"}`}
+                      </div>
+                    </>
+                  );
+                })()}
                 <p
                   className={`mt-3 text-xs leading-relaxed ${
                     plan.highlighted
@@ -412,7 +454,7 @@ export default function LandingPage() {
                       : "border border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
                   }`}
                 >
-                  Start with Free
+                  {plan.id === "community" ? "Start Free" : "Start 14-Day Free Trial"}
                 </Link>
               </div>
             ))}
@@ -425,10 +467,16 @@ export default function LandingPage() {
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 sm:flex-row sm:px-6">
           <OpsPilotLogo size="sm" />
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            © {new Date().getFullYear()} OpsPilot. From client brief One
-            Operating System.
+            © {new Date().getFullYear()} OpsPilot. One operating system from
+            client brief to cash collected.
           </p>
           <div className="flex items-center gap-5 text-xs font-medium text-slate-600 dark:text-slate-400">
+            <Link
+              href="/support"
+              className="hover:text-slate-900 dark:hover:text-white"
+            >
+              Support &amp; Contact
+            </Link>
             <Link
               href="/login"
               className="hover:text-slate-900 dark:hover:text-white"
@@ -447,7 +495,28 @@ export default function LandingPage() {
             >
               Explore sample workspace
             </Link>
+            <Link
+              href="/agency-workspace"
+              className="hover:text-slate-900 dark:hover:text-white"
+            >
+              White-label workspaces
+            </Link>
           </div>
+        </div>
+        <div className="mx-auto mt-6 flex max-w-6xl flex-wrap items-center justify-center gap-x-5 gap-y-2 px-4 text-xs font-medium text-slate-500 dark:text-slate-400 sm:justify-end sm:px-6">
+          <span className="text-slate-400 dark:text-slate-500">Legal:</span>
+          <Link href="/privacy" className="hover:text-slate-900 dark:hover:text-white">
+            Privacy Policy
+          </Link>
+          <Link href="/terms" className="hover:text-slate-900 dark:hover:text-white">
+            Terms of Service
+          </Link>
+          <Link href="/cancellation" className="hover:text-slate-900 dark:hover:text-white">
+            Cancellation Policy
+          </Link>
+          <Link href="/refunds" className="hover:text-slate-900 dark:hover:text-white">
+            Refund Policy
+          </Link>
         </div>
       </footer>
     </div>

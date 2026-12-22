@@ -380,6 +380,8 @@ test("Request telemetry propagates trusted UUIDs, replaces invalid IDs and redac
       routeTemplate(`/api/projects/12345?token=${CANARY}`),
       "/api/unmatched",
     );
+    assert.equal(routeTemplate("https://fixture.test/api/platform/accounts/123?email=fixture"), "/api/platform/[[...path]]");
+    assert.equal(routeTemplate("https://fixture.test/api/platform"), "/api/platform/[[...path]]");
     const routeFiles = await apiRouteFiles();
     assert.ok(routeFiles.length >= 29);
     for (const file of routeFiles) {

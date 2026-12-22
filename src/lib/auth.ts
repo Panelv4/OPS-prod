@@ -1,6 +1,7 @@
 import { isReservedDemoEmail } from "./demo";
 import { checkRateLimit } from "./rate-limit";
-import { effectivePlan } from "./plans";
+import { effectivePlan, effectiveSubscriptionStatus, moduleForPath } from "./plans";
+import { getPlatformSettings } from "./platform-settings";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { and, eq, gt, inArray } from "drizzle-orm";
@@ -94,6 +95,7 @@ async function issueSession(
       and(
         eq(users.id, params.userId),
         eq(users.accountStatus, "active"),
+        eq(tenants.platformSuspended, false),
         params.allowClosingTenant
           ? inArray(tenants.lifecycleStatus, ["active", "closing"])
           : eq(tenants.lifecycleStatus, "active"),
@@ -269,6 +271,7 @@ export async function getAuthContext(
     .where(eq(tenants.id, sessionRow.activeTenantId))
     .limit(1);
   if (!tenantRow) return null;
+  if (tenantRow.platformSuspended) throw new ApiError(403, "This workspace has been suspended. Contact platform support.");
   const permissions = resolveUserPermissions({
     role: memberRow.role,
     tenantRolePermissions: tenantRow.rolePermissions,
@@ -290,6 +293,7 @@ export async function getAuthContext(
       ...tenantRow,
       plan: plan.id,
       aiTokenLimit: plan.aiTokenLimit,
+      subscriptionStatus: effectiveSubscriptionStatus(tenantRow),
       aiTokensUsed:
         tenantRow.aiUsageMonth === new Date().toISOString().slice(0, 7)
           ? tenantRow.aiTokensUsed
@@ -317,8 +321,16 @@ export async function requireAuth(
     throw new ApiError(403, "Invalid or missing CSRF verification token.");
   }
 
+  const pathname = new URL(request.url).pathname;
+  if (pathname.startsWith("/api/") && !["/api/auth/me", "/api/auth/logout", "/api/auth/export", "/api/auth/delete", "/api/auth/password-reset"].includes(pathname)) {
+    const settings = await getPlatformSettings();
+    if (settings.maintenanceMode) throw new ApiError(503, "The platform is in maintenance mode. Please try again shortly.");
+  }
+  const enabledModule = moduleForPath(pathname);
+  const plan = effectivePlan(ctx.tenant);
+  if (enabledModule && !plan.enabledModules.includes(enabledModule)) throw new ApiError(403, "This module is not enabled for your current plan.");
+
   if (ctx.tenant.lifecycleStatus === "closing") {
-    const pathname = new URL(request.url).pathname;
     const method = request.method.toUpperCase();
     const accountSelfService =
       (method === "GET" && pathname === "/api/auth/me") ||
@@ -342,20 +354,6 @@ export async function requireAuth(
         "This workspace is closing. Account export/deletion remains available; only the owner may export workspace data or cancel closure.",
       );
   }
-
-  if (
-    !ctx.user.emailVerified &&
-    ![
-      "/api/auth/me",
-      "/api/auth/logout",
-      "/api/auth/export",
-      "/api/auth/delete",
-    ].includes(new URL(request.url).pathname)
-  )
-    throw new ApiError(
-      403,
-      "Verify your email before accessing workspace data.",
-    );
 
   if (
     requiredPermission &&

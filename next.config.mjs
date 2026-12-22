@@ -1,6 +1,14 @@
 /** @type {import('next').NextConfig} */
 const config = {
   poweredByHeader: false,
+  allowedDevOrigins: ['127.0.0.1', 'localhost', '*.e2b.app'],
+  async rewrites() {
+    return {
+      beforeFiles: [
+        { source: "/white-label", destination: "/agency-workspace" },
+      ],
+    };
+  },
   async headers() {
     return [{ source: '/(.*)', headers: [
       { key:'X-Content-Type-Options',value:'nosniff' }, { key:'Referrer-Policy',value:'same-origin' },
