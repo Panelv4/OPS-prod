@@ -66,7 +66,7 @@ const FEATURE_CATALOG: Record<string, string[]> = {
   founder: [
     "Annual — one payment for 12 months",
     "35 users, 100 clients, 40 active projects",
-    "10 GB storage",
+    "70 GB storage",
     "Full CRM, advanced invoicing & collections",
     "Finance ledger, project budgets & advanced reporting",
     "Advanced automation & OpsPilot Intelligence",
