@@ -88,7 +88,7 @@ export type WorkspaceRole =
   | "salesperson"
   | "employee";
 
-export type PlanTier = "community" | "starter" | "pro" | "business" | "custom";
+export type PlanTier = "community" | "starter" | "pro" | "business" | "founder" | "custom";
 export type SubscriptionStatus = "free" | "trial" | "active" | "past_due" | "expired" | "cancelled" | "suspended" | "complimentary";
 export type PlatformRole = "owner" | "administrator";
 export interface PlanEntitlements {
@@ -348,7 +348,7 @@ export const platformPlans = pgTable("platform_plans", {
   active: boolean("active").notNull().default(true),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
-  check("platform_plan_values_chk", sql`${t.id} in ('community','starter','pro','business','custom') and ${t.usdCents} >= 0 and ${t.durationDays} between 1 and 3650 and ${t.maxUsers} between 1 and 100000 and ${t.maxWorkflows} between 0 and 100000 and ${t.aiTokenLimit} between 0 and 1000000000 and ${t.storageLimit} between 0 and 1099511627776`),
+  check("platform_plan_values_chk", sql`${t.id} in ('community','starter','pro','business','founder','custom') and ${t.usdCents} >= 0 and ${t.durationDays} between 1 and 3650 and ${t.maxUsers} between 1 and 100000 and ${t.maxWorkflows} between 0 and 100000 and ${t.aiTokenLimit} between 0 and 1000000000 and ${t.storageLimit} between 0 and 1099511627776`),
   check("platform_plan_pricing_chk", sql`${t.inrPrice} >= 0 and ${t.maxClients} >= 0 and ${t.maxActiveProjects} >= 0 and ${t.aiOpsPerMonth} >= 0 and ${t.automationExecsPerMonth} >= 0`),
 ]);
 

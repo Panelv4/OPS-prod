@@ -43,7 +43,7 @@ export function accountFilters(params: URLSearchParams) {
   }
   const plan = params.get("plan");
   if (plan) {
-    if (!["community", "starter", "pro", "business", "custom"].includes(plan)) throw new ApiError(400, "Invalid plan.");
+    if (!["community", "starter", "pro", "business", "founder", "custom"].includes(plan)) throw new ApiError(400, "Invalid plan.");
     parts.push(eq(tenants.plan, plan as typeof tenants.$inferSelect.plan));
   }
   const status = params.get("status");
@@ -151,7 +151,7 @@ export async function listPayments(params: URLSearchParams, hash: string) {
   const { from, to } = dateRange(params);
   const plan = params.get("plan") || null;
   const status = params.get("status") || null;
-  if (plan && !["community", "starter", "pro", "business", "custom"].includes(plan)) throw new ApiError(400, "Invalid plan.");
+  if (plan && !["community", "starter", "pro", "business", "founder", "custom"].includes(plan)) throw new ApiError(400, "Invalid plan.");
   if (status && !["paid", "refunded", "partial"].includes(status)) throw new ApiError(400, "Invalid payment status.");
   const data = await platformData<{ items: unknown[]; total: number }>(hash, "payments", { limit: pageSize, offset, from, to, search: (params.get("q") || "").trim().slice(0, 150) || null, plan, status });
   return { ...data, pagination: paginationMeta(page, pageSize, data.total) };

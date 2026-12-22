@@ -314,6 +314,8 @@ export default function BillingPage() {
             p.id !== "custom"
               ? (data.upi.prices[p.id] ?? null)
               : null;
+          const duration = p.durationDays ?? 30;
+          const periodShort = duration === 30 ? "/mo" : duration >= 365 ? "/yr" : `/${duration}d`;
           return (
             <div
               key={p.id}
@@ -335,11 +337,11 @@ export default function BillingPage() {
               </div>
               <div className="mt-3 text-2xl font-bold tabular text-slate-900 dark:text-white">
                 {planPrice(p.id)?.display ?? p.priceDisplay}
-                <span className="text-sm font-medium">/mo</span>
+                <span className="text-sm font-medium">{periodShort}</span>
               </div>
               <div className="text-[11px] text-slate-500">
                 {pricing && pricing.checkoutCurrency !== (planPrice(p.id)?.currency ?? "USD")
-                  ? `Billed in ${pricing.checkoutCurrency} ${p.priceDisplay}/mo · ${planPrice(p.id)?.displayWithCode} estimate`
+                  ? `Billed in ${pricing.checkoutCurrency} ${p.priceDisplay}${periodShort} · ${planPrice(p.id)?.displayWithCode} estimate`
                   : `per workspace · ${planPrice(p.id)?.currency ?? "USD"}`}
               </div>
               <ul className="mt-4 flex-1 space-y-1.5 text-xs text-slate-600 dark:text-slate-400">

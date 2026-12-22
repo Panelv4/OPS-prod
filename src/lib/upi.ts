@@ -1,6 +1,6 @@
 /** UPI QR payment configuration. Server-side env is read lazily; helpers are isomorphic. */
 
-export const UPI_PAID_PLANS = ["starter", "pro", "business"] as const;
+export const UPI_PAID_PLANS = ["starter", "pro", "business", "founder"] as const;
 export type UpiPaidPlan = (typeof UPI_PAID_PLANS)[number];
 
 const VPA_RE = /^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/i;

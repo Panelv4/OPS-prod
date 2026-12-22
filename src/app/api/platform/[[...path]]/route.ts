@@ -61,8 +61,8 @@ async function route(request: Request, context: Context) {
     if (path[0] === "pricing" && path[1] === "overrides" && path.length === 3 && method === "DELETE") return platformJson(await deletePricingOverride(Number(path[2]), { reason: z.object({ reason: reasonText }).parse(await readPlatformJson(request)).reason }, ctx.admin, request));
     if (path[0] === "pricing" && path[1] === "rates" && path.length === 2 && method === "POST") return platformJson(await refreshExchangeRates(ctx.admin, request));
     if (path[0] === "settings" && path.length === 3 && path[1] === "plans" && method === "PATCH") {
-      if (!["community", "starter", "pro", "business", "custom"].includes(path[2])) throw new ApiError(404, "Plan not found.");
-      return platformJson(await updatePlan(path[2] as "community" | "starter" | "pro" | "business" | "custom", planPatchSchema.parse(await readPlatformJson(request)), ctx.admin, request));
+      if (!["community", "starter", "pro", "business", "founder", "custom"].includes(path[2])) throw new ApiError(404, "Plan not found.");
+      return platformJson(await updatePlan(path[2] as "community" | "starter" | "pro" | "business" | "founder" | "custom", planPatchSchema.parse(await readPlatformJson(request)), ctx.admin, request));
     }
     if (path[0] === "admins" && path.length === 1 && method === "GET") {
       if (ctx.admin.role !== "owner") throw new ApiError(403, "Only a platform owner can view administrators.");

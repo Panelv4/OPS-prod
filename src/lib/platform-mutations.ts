@@ -13,7 +13,7 @@ import { upiConfig, upiPriceInr } from "./upi";
 import { loadExchangeRates } from "./pricing/exchange-rates";
 
 export const reasonSchema = z.string().trim().min(8, "Provide a reason of at least 8 characters.").max(500);
-const planSchema = z.enum(["community", "starter", "pro", "business", "custom"]);
+const planSchema = z.enum(["community", "starter", "pro", "business", "founder", "custom"]);
 const statusSchema = z.enum(["free", "trial", "active", "past_due", "expired", "cancelled", "complimentary"]);
 const dateSchema = z.string().datetime({ offset: true }).transform((v) => new Date(v));
 export const accountPatchSchema = z.object({

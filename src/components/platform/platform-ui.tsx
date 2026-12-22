@@ -11,7 +11,7 @@ export type Usage = { seats: number; workflows: number; storageBytes: number; do
 export type Payment = { invoiceId: string; tenantId: number; accountName: string; subscriptionId: string; chargeId: string; plan: string; amountCents: number; refundedCents: number; currency: string; periodEnd: string; createdAt: string; status: string };
 export type Admin = { id: number; email: string; fullName: string; role: "owner" | "administrator"; active: boolean; lastLoginAt: string | null };
 
-export const PLAN_NAMES: Record<string, string> = { community: "Free", starter: "Starter", pro: "Growth", business: "Scale", custom: "Custom" };
+export const PLAN_NAMES: Record<string, string> = { community: "Free", starter: "Starter", pro: "Growth", business: "Scale", founder: "Founder", custom: "Custom" };
 const PlanNamesContext = React.createContext<Record<string, string>>(PLAN_NAMES);
 export function PlanNamesProvider({ names, children }: { names: Record<string, string>; children: React.ReactNode }) { return <PlanNamesContext.Provider value={names}>{children}</PlanNamesContext.Provider>; }
 export function usePlanNames() { return React.useContext(PlanNamesContext); }

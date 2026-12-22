@@ -148,6 +148,13 @@
       "when": 1797662941006,
       "tag": "0020_pricing_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797873600000,
+      "tag": "0021_founder_plan",
+      "breakpoints": true
     }
   ]
 }

@@ -38,7 +38,7 @@ const FEATURE_CATALOG: Record<string, string[]> = {
     "20 automation executions/month",
   ],
   starter: [
-    "3 users, 20 clients, 10 active projects",
+    "5 users, 20 clients, 10 active projects",
     "2 GB storage",
     "CRM & sales pipeline, quotes, invoices, expenses",
     "Basic finance, automation & reports",
@@ -63,6 +63,14 @@ const FEATURE_CATALOG: Record<string, string[]> = {
     "2,000 AI operations/month",
     "10,000 automation executions/month",
   ],
+  founder: [
+    "Annual — one payment for 12 months",
+    "10 users, 100 clients, 40 active projects",
+    "10 GB storage",
+    "Full CRM, advanced invoicing & collections",
+    "Finance ledger, project budgets & advanced reporting",
+    "Advanced automation & OpsPilot Intelligence",
+  ],
 };
 
 export const DEFAULT_PLANS: PlanDefinition[] = catalog.map((p) => ({
@@ -72,7 +80,7 @@ export const DEFAULT_PLANS: PlanDefinition[] = catalog.map((p) => ({
   period: "/ workspace per month · USD base",
   highlighted: p.id === "pro",
   storageLimit: p.storageMiB * 1024 * 1024,
-  durationDays: 30,
+  durationDays: (p as { durationDays?: number }).durationDays ?? 30,
   enabledModules: [...PLATFORM_MODULES],
   active: true,
   features: FEATURE_CATALOG[p.id] ?? [

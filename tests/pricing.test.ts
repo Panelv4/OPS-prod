@@ -397,9 +397,9 @@ test("entitlements: seat capacity blocks extra seats, then usage reflects the in
   const [, , userC, userD] = fixtureUserIds;
   await scopedA(async () => {
     await db.transaction(async (tx) => {
-      // Starter plan allows 3 seats; fixture tenant A already has 1 (owner)
-      await checkCapacity(tx, tenantA, "seat", 2); // 1 + 2 = 3 ≤ 3 ✓
-      await assert.rejects(() => checkCapacity(tx, tenantA, "seat", 3), /seat/); // 4 > 3
+      // Starter plan allows 5 seats; fixture tenant A already has 1 (owner)
+      await checkCapacity(tx, tenantA, "seat", 4); // 1 + 4 = 5 ≤ 5 ✓
+      await assert.rejects(() => checkCapacity(tx, tenantA, "seat", 5), /seat/); // 6 > 5
     });
     // this is exactly what the member/invitation route does after checkCapacity
     await db.insert(workspaceMembers).values([
@@ -407,11 +407,12 @@ test("entitlements: seat capacity blocks extra seats, then usage reflects the in
       { tenantId: tenantA, userId: userD, role: "employee" },
     ]);
     await db.transaction(async (tx) => {
-      await assert.rejects(() => checkCapacity(tx, tenantA, "seat", 1), /seat/); // now 3/3
+      await checkCapacity(tx, tenantA, "seat", 2); // now 3 + 2 = 5 ≤ 5 ✓
+      await assert.rejects(() => checkCapacity(tx, tenantA, "seat", 3), /seat/); // 6 > 5
     });
     const usage = await db.transaction((tx) => tenantUsage(tx, tenantA));
     assert.equal(usage.seatsUsed, 3);
-    assert.equal(usage.seatsLimit, 3);
+    assert.equal(usage.seatsLimit, 5);
   });
 });
 

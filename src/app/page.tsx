@@ -374,7 +374,7 @@ export default function LandingPage() {
             </p>
           </div>
 
-          <div className="mt-12 grid gap-4 md:grid-cols-3 lg:grid-cols-4">
+          <div className="mt-12 grid gap-4 md:grid-cols-3 lg:grid-cols-5">
             {plans.map((plan) => (
               <div
                 key={plan.id}
@@ -389,13 +389,18 @@ export default function LandingPage() {
                   const price = planPrice(plan.id);
                   const converted =
                     price && pricing && pricing.checkoutCurrency !== price.currency;
+                  const duration = plan.durationDays ?? 30;
+                  const periodLabel =
+                    duration === 30 ? "/month" : duration >= 365 ? "/year" : `/${duration} days`;
+                  const periodShort =
+                    duration === 30 ? "/mo" : duration >= 365 ? "/yr" : `/${duration}d`;
                   return (
                     <>
                       <div className="mt-3 flex items-baseline gap-1 tabular">
                         <span className="text-3xl font-bold tracking-tight">
                           {price?.display ?? plan.priceDisplay}
                         </span>
-                        <span className="text-sm font-medium">/month</span>
+                        <span className="text-sm font-medium">{periodLabel}</span>
                       </div>
                       <div
                         className={`text-xs ${
@@ -405,7 +410,7 @@ export default function LandingPage() {
                         }`}
                       >
                         {converted
-                          ? `Billed in ${pricing!.checkoutCurrency} ${plan.priceDisplay}/mo · ${price!.displayWithCode} estimate`
+                          ? `Billed in ${pricing!.checkoutCurrency} ${plan.priceDisplay}${periodShort} · ${price!.displayWithCode} estimate`
                           : `per workspace · ${price?.currency ?? "USD"}`}
                       </div>
                     </>
